@@ -1,0 +1,657 @@
+//! Tudo o que se pergunta ao Windows: janelas, apps, ícones, música, cores.
+//! Sem hooks nem injeção: só leituras e pedidos normais ao sistema.
+
+use crate::model::{self, Pin, Win};
+use std::collections::HashMap;
+use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR, PWSTR};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// Lança uma app ou abre um URI, atalho ou pasta.
+pub fn launch(target: &str) {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    unsafe {
+        ShellExecuteW(None, w!("open"), &HSTRING::from(target), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+    }
+}
+
+fn class_of(h: HWND) -> String {
+    let mut buf = [0u16; 128];
+    let n = unsafe { GetClassNameW(h, &mut buf) } as usize;
+    String::from_utf16_lossy(&buf[..n])
+}
+
+/// Processo de uma janela: executável e, nas apps da Store, o identificador.
+fn process_of(h: HWND) -> (String, Option<String>) {
+    use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, Some(&mut pid));
+        // O mesmo acesso mínimo que o Gestor de Tarefas usa para mostrar o nome.
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return Default::default();
+        };
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let exe = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+            .map(|()| String::from_utf16_lossy(&buf[..len as usize]))
+            .unwrap_or_default();
+        let mut id = [0u16; 256];
+        let mut n = id.len() as u32;
+        let ok = GetApplicationUserModelId(p, &mut n, Some(PWSTR(id.as_mut_ptr()))).is_ok();
+        let _ = CloseHandle(p);
+        (exe, if ok { wide_str(&id) } else { None })
+    }
+}
+
+/// Nome da app como o Windows o mostra: o do menu Iniciar nas da Store, a
+/// descrição do ficheiro nas outras ("chrome.exe" -> "Google Chrome").
+fn name_of(exe: &str, app_id: Option<&str>) -> String {
+    use windows::core::GUID;
+    use windows::Win32::Foundation::PROPERTYKEY;
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{IShellItem2, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY};
+    const DESCRIPTION: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x0cef7d53_fa64_11d1_a203_0000f81fedee), pid: 3 };
+    let path = app_id.map_or(exe.to_owned(), |id| format!(r"shell:AppsFolder\{id}"));
+    unsafe {
+        let text = SHCreateItemFromParsingName::<_, _, IShellItem2>(&HSTRING::from(path), None)
+            .and_then(|i| if app_id.is_some() { i.GetDisplayName(SIGDN_NORMALDISPLAY) } else { i.GetString(&DESCRIPTION) });
+        let Ok(t) = text else { return String::new() };
+        let name = t.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(t.0.cast()));
+        name.trim().to_owned()
+    }
+}
+
+/// As apps da Store vivem dentro de uma moldura do Windows; quem interessa é a de dentro.
+fn inner_window(h: HWND) -> HWND {
+    unsafe { FindWindowExW(Some(h), None, w!("Windows.UI.Core.CoreWindow"), None) }.unwrap_or(h)
+}
+
+/// Janelas que merecem um botão. Guarda o que já sabe de cada uma, para
+/// perguntar ao processo uma única vez.
+#[derive(Default)]
+pub struct Windows {
+    known: HashMap<isize, (String, Option<String>, String)>,
+}
+
+impl Windows {
+    pub fn list(&mut self) -> Vec<Win> {
+        unsafe extern "system" fn each(h: HWND, out: LPARAM) -> BOOL {
+            let out = unsafe { &mut *(out.0 as *mut Vec<HWND>) };
+            if on_bar(h) {
+                out.push(h);
+            }
+            true.into()
+        }
+        let mut found: Vec<HWND> = vec![];
+        unsafe {
+            let _ = EnumWindows(Some(each), LPARAM(&mut found as *mut _ as isize));
+        }
+        self.known.retain(|k, _| found.iter().any(|h| h.0 as isize == *k));
+        let mut v: Vec<Win> = found
+            .into_iter()
+            .map(|h| {
+                let key = h.0 as isize;
+                let (exe, app_id, name) = self
+                    .known
+                    .entry(key)
+                    .or_insert_with(|| {
+                        let (exe, id) = process_of(inner_window(h));
+                        let name = name_of(&exe, id.as_deref());
+                        (exe, id, name)
+                    })
+                    .clone();
+                Win { name, hwnd: key, title: title_of(key), exe, app_id }
+            })
+            .collect();
+        // Ordem estável: a do Windows muda sempre que se troca de janela.
+        v.sort_by_key(|w| w.hwnd);
+        v
+    }
+}
+
+pub fn title_of(h: isize) -> String {
+    let mut buf = [0u16; 256];
+    let n = unsafe { GetWindowTextW(HWND(h as _), &mut buf) } as usize;
+    String::from_utf16_lossy(&buf[..n])
+}
+
+fn on_bar(h: HWND) -> bool {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    unsafe {
+        if !IsWindowVisible(h).as_bool() || GetWindowTextLengthW(h) == 0 {
+            return false;
+        }
+        let ex = WINDOW_EX_STYLE(GetWindowLongPtrW(h, GWL_EXSTYLE) as u32);
+        let app = ex.contains(WS_EX_APPWINDOW);
+        if !app && (ex.contains(WS_EX_TOOLWINDOW) || ex.contains(WS_EX_NOACTIVATE) || GetWindow(h, GW_OWNER).is_ok_and(|o| !o.is_invalid())) {
+            return false;
+        }
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, (&mut cloaked as *mut u32).cast(), 4);
+        cloaked == 0 && !SHELL.contains(&class_of(h).as_str())
+    }
+}
+
+/// Janelas do próprio Windows.
+const SHELL: [&str; 6] = ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Windows.UI.Core.CoreWindow", "XamlExplorerHostIslandWindow"];
+
+pub fn foreground() -> isize {
+    unsafe { GetForegroundWindow().0 as isize }
+}
+
+/// Um jogo ou vídeo em ecrã inteiro no ecrã principal: a barra sai da frente.
+pub fn fullscreen() -> bool {
+    unsafe {
+        let h = GetForegroundWindow();
+        let mut r = RECT::default();
+        if h.is_invalid() || GetWindowRect(h, &mut r).is_err() || SHELL.contains(&class_of(h).as_str()) {
+            return false;
+        }
+        r.left <= 0 && r.top <= 0 && r.right >= GetSystemMetrics(SM_CXSCREEN) && r.bottom >= GetSystemMetrics(SM_CYSCREEN)
+            // Uma janela maximizada tem moldura; um ecrã inteiro não.
+            && GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_CAPTION.0 != WS_CAPTION.0
+    }
+}
+
+/// Clique num botão com janelas: traz para a frente, passa à seguinte ou minimiza.
+pub fn activate(wins: &[isize]) {
+    let now = foreground();
+    unsafe {
+        let next = match wins.iter().position(|w| *w == now) {
+            Some(_) if wins.len() == 1 => {
+                let _ = ShowWindow(HWND(now as _), SW_MINIMIZE);
+                return;
+            }
+            Some(i) => wins[(i + 1) % wins.len()],
+            None => wins[0],
+        };
+        let h = HWND(next as _);
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(h);
+    }
+}
+
+pub fn focus(w: isize) {
+    let h = HWND(w as _);
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(h);
+    }
+}
+pub fn minimize(w: isize) {
+    unsafe {
+        let _ = ShowWindow(HWND(w as _), SW_MINIMIZE);
+    }
+}
+/// Volta a mostrar uma janela minimizada, sem lhe dar a frente.
+pub fn unhide(w: isize) {
+    let h = HWND(w as _);
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+        }
+    }
+}
+/// Abre a pasta de um ficheiro, com ele selecionado.
+pub fn reveal(path: &str) {
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    let args = HSTRING::from(format!("/select,\"{path}\""));
+    unsafe {
+        ShellExecuteW(None, w!("open"), w!("explorer.exe"), &args, PCWSTR::null(), SW_SHOWNORMAL);
+    }
+}
+pub fn maximize(w: isize) {
+    let h = HWND(w as _);
+    unsafe {
+        let _ = ShowWindow(h, if IsZoomed(h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
+    }
+}
+/// Encosta uma janela a uma metade da área livre do ecrã principal.
+pub fn half(w: isize, right: bool) {
+    let h = HWND(w as _);
+    let mut r = RECT::default();
+    unsafe {
+        if SystemParametersInfoW(SPI_GETWORKAREA, 0, Some((&mut r as *mut RECT).cast()), Default::default()).is_err() {
+            return;
+        }
+        if IsZoomed(h).as_bool() || IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        let wide = (r.right - r.left) / 2;
+        let x = if right { r.left + wide } else { r.left };
+        let _ = SetWindowPos(h, None, x, r.top, wide, r.bottom - r.top, SWP_NOZORDER | SWP_ASYNCWINDOWPOS);
+    }
+}
+/// A janela do Windows que pergunta se é para encerrar, reiniciar ou suspender.
+pub fn power_dialog() {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+    use windows::Win32::UI::Shell::{IShellDispatch, Shell};
+    unsafe {
+        if let Ok(s) = CoCreateInstance::<_, IShellDispatch>(&Shell, None, CLSCTX_ALL) {
+            let _ = s.ShutdownWindows();
+        }
+    }
+}
+
+pub fn close(wins: &[isize]) {
+    for w in wins {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(*w as _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Apps fixadas na taskbar do Windows (as da Store não deixam lá atalho).
+pub fn taskbar_pins() -> Vec<Pin> {
+    let Some(dir) = dirs::config_dir() else { return vec![] };
+    let dir = dir.join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+    let Ok(files) = std::fs::read_dir(dir) else { return vec![] };
+    let mut v: Vec<Pin> = files
+        .flatten()
+        .map(|f| f.path())
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")))
+        .map(|p| {
+            let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let target = p.to_string_lossy().into_owned();
+            let (exe, args) = shortcut(&target).unwrap_or_default();
+            // O atalho do Explorador não aponta para nenhum ficheiro.
+            let explorer = exe.is_empty() && name.to_lowercase().contains("xplor");
+            let exe = if explorer { "explorer.exe".into() } else { exe };
+            Pin { exes: if exe.is_empty() { vec![] } else { model::exes_of(&exe, &args) }, name, target, icon: None }
+        })
+        .collect();
+    v.sort_by_key(|p| p.name.to_lowercase());
+    v
+}
+
+/// Para onde aponta um atalho: executável e argumentos.
+fn shortcut(path: &str) -> Option<(String, String)> {
+    use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        link.cast::<IPersistFile>().ok()?.Load(&HSTRING::from(path), STGM_READ).ok()?;
+        let (mut exe, mut args) = ([0u16; 1024], [0u16; 1024]);
+        let _ = link.GetPath(&mut exe, std::ptr::null_mut(), 0);
+        let _ = link.GetArguments(&mut args);
+        Some((wide_str(&exe).unwrap_or_default(), wide_str(&args).unwrap_or_default()))
+    }
+}
+
+fn reg_dword(key: &str, name: &str) -> Option<u32> {
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let (mut v, mut n) = (0u32, 4u32);
+    let r = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(name), RRF_RT_REG_DWORD, None, Some((&mut v as *mut u32).cast()), Some(&mut n))
+    };
+    r.is_ok().then_some(v)
+}
+const THEME: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+
+pub fn windows_is_dark() -> bool {
+    reg_dword(THEME, "SystemUsesLightTheme") != Some(1)
+}
+pub fn transparency() -> bool {
+    reg_dword(THEME, "EnableTransparency") != Some(0)
+}
+/// "Efeitos de animação" desligados nas definições do Windows.
+pub fn reduced_motion() -> bool {
+    let mut on = BOOL(1);
+    unsafe {
+        let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&mut on as *mut BOOL).cast()), Default::default());
+    }
+    !on.as_bool()
+}
+
+/// O papel de parede em pequeno, para tirar dele a cor de destaque.
+pub fn wallpaper() -> Option<crate::icons::IconImage> {
+    let mut buf = [0u16; 1024];
+    unsafe {
+        SystemParametersInfoW(SPI_GETDESKWALLPAPER, buf.len() as u32, Some(buf.as_mut_ptr().cast()), Default::default()).ok()?;
+    }
+    shell_image(&wide_str(&buf)?, windows::Win32::UI::Shell::SIIGBF_THUMBNAILONLY)
+}
+
+/// Data no formato do Windows ("sáb., 26 dez.") e horas.
+pub fn clock() -> (String, String) {
+    use windows::Win32::Globalization::{GetDateFormatEx, ENUM_DATE_FORMATS_FLAGS};
+    use windows::Win32::System::SystemInformation::GetLocalTime;
+    unsafe {
+        let t = GetLocalTime();
+        let mut buf = [0u16; 64];
+        GetDateFormatEx(PCWSTR::null(), ENUM_DATE_FORMATS_FLAGS(0), Some(&t), w!("ddd d MMM"), Some(&mut buf), PCWSTR::null());
+        (wide_str(&buf).unwrap_or_default(), format!("{:02}:{:02}", t.wHour, t.wMinute))
+    }
+}
+
+/// Carga do processador e memória ocupada, de 0 a 1.
+#[derive(Default)]
+pub struct Load {
+    last: (u64, u64),
+}
+impl Load {
+    pub fn read(&mut self) -> (f32, f32) {
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        use windows::Win32::System::Threading::GetSystemTimes;
+        let n = |f: FILETIME| (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64;
+        let (mut idle, mut kernel, mut user) = Default::default();
+        let mut mem = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        unsafe {
+            let _ = GetSystemTimes(Some(&mut idle), Some(&mut kernel), Some(&mut user));
+            let _ = GlobalMemoryStatusEx(&mut mem);
+        }
+        // O tempo do kernel já inclui o tempo parado.
+        let now = (n(idle), n(kernel) + n(user));
+        let (di, dt) = (now.0.wrapping_sub(self.last.0), now.1.wrapping_sub(self.last.1));
+        self.last = now;
+        let cpu = if dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 };
+        (cpu.clamp(0.0, 1.0), mem.dwMemoryLoad as f32 / 100.0)
+    }
+}
+
+/// Bateria de 0 a 1 e se está a carregar; `None` num computador fixo.
+pub fn battery() -> Option<(f32, bool)> {
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut s = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut s).ok()? };
+    (s.BatteryFlag & 128 == 0 && s.BatteryLifePercent <= 100).then(|| (s.BatteryLifePercent as f32 / 100.0, s.ACLineStatus == 1))
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Song {
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+}
+
+use windows::Media::Control::GlobalSystemMediaTransportControlsSessionManager as Media;
+
+/// O que está a tocar, seja em que app for. Pode demorar: usar fora da thread da barra.
+pub fn song(media: &Media) -> Option<Song> {
+    use windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status;
+    let s = media.GetCurrentSession().ok()?;
+    let p = s.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
+    let title = p.Title().ok()?.to_string();
+    let playing = s.GetPlaybackInfo().ok()?.PlaybackStatus().ok()? == Status::Playing;
+    (!title.is_empty()).then(|| Song { title, artist: p.Artist().map(|a| a.to_string()).unwrap_or_default(), playing })
+}
+pub fn media() -> Option<Media> {
+    Media::RequestAsync().ok()?.join().ok()
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Player {
+    Toggle,
+    Next,
+    Previous,
+}
+pub fn control(media: &Media, what: Player) {
+    if let Ok(s) = media.GetCurrentSession() {
+        let _ = match what {
+            Player::Toggle => s.TryTogglePlayPauseAsync(),
+            Player::Next => s.TrySkipNextAsync(),
+            Player::Previous => s.TrySkipPreviousAsync(),
+        }
+        .map(|a| a.join());
+    }
+}
+
+/// Mantém o COM iniciado numa thread; ao sair de cena, fecha-o.
+pub struct ComGuard(bool);
+
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { windows::Win32::System::Com::CoUninitialize() }
+        }
+    }
+}
+
+/// Prepara a thread atual para falar com o shell.
+pub fn init_com() -> ComGuard {
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+    ComGuard(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok())
+}
+
+/// O mesmo, para uma thread que espera por respostas (música).
+pub fn init_com_free() -> ComGuard {
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+    ComGuard(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
+}
+
+/// Ícone real de um destino da barra (256 px), ou `None` se não houver.
+///
+/// `custom` é o campo `icon` da config: .png, .ico, .exe ou `shell:AppsFolder\…`.
+/// Só lê ícones através do shell do Windows, como o Explorador faz: não abre
+/// processos, não usa hooks nem injeção.
+pub fn load_icon(target: &str, custom: Option<&str>) -> Option<crate::icons::IconImage> {
+    use windows::Win32::UI::Shell::{SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT};
+
+    if let Some(path) = custom.filter(|p| !p.is_empty()) {
+        // Sem ICONONLY, para um .png mostrar a imagem e não o ícone do tipo.
+        let img = shell_image(path, SIIGBF_RESIZETOFIT).or_else(|| file_icon(path));
+        if img.is_some() {
+            return img;
+        }
+    }
+    icon_sources(target)
+        .iter()
+        .find_map(|s| shell_image(s, SIIGBF_ICONONLY).or_else(|| file_icon(s)))
+}
+
+/// Sítios onde procurar o ícone de `target`, do mais certo para o menos.
+fn icon_sources(target: &str) -> Vec<String> {
+    use windows::Win32::UI::Shell::{ASSOCSTR_APPID, ASSOCSTR_EXECUTABLE};
+
+    let mut v = Vec::new();
+    let lower = target.to_ascii_lowercase();
+
+    if lower.starts_with("shell:") {
+        v.push(target.into());
+    } else if let Some(scheme) = model::uri_scheme(&lower) {
+        if scheme == "ms-settings" {
+            v.push(r"shell:AppsFolder\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel".into());
+        }
+        // Outros URIs: a app que os abre (ex.: http -> o teu browser).
+        if let Some(id) = assoc(scheme, ASSOCSTR_APPID) {
+            v.push(format!(r"shell:AppsFolder\{id}"));
+        }
+        v.extend(assoc(scheme, ASSOCSTR_EXECUTABLE));
+    } else if target.contains(['\\', '/']) {
+        // O shell só aceita barras do Windows.
+        v.push(target.replace('/', "\\"));
+    } else {
+        // O wt.exe do PATH é só um atalho da Store, sem ícone próprio.
+        if lower == "wt.exe" || lower == "wt" {
+            v.push(r"shell:AppsFolder\Microsoft.WindowsTerminal_8wekyb3d8bbwe!App".into());
+        }
+        v.extend(app_path(target));
+        v.extend(search_path(target));
+    }
+    v
+}
+
+/// App associada a um esquema de URI.
+fn assoc(scheme: &str, what: windows::Win32::UI::Shell::ASSOCSTR) -> Option<String> {
+
+    use windows::Win32::UI::Shell::{AssocQueryStringW, ASSOCF_IS_PROTOCOL};
+
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    let hr = unsafe {
+        AssocQueryStringW(
+            ASSOCF_IS_PROTOCOL,
+            what,
+            &HSTRING::from(scheme),
+            PCWSTR::null(),
+            Some(PWSTR(buf.as_mut_ptr())),
+            &mut len,
+        )
+    };
+    if hr.is_ok() { wide_str(&buf) } else { None }
+}
+
+/// Procura um executável no PATH, como o Windows faz ao lançá-lo.
+fn search_path(name: &str) -> Option<String> {
+
+    use windows::Win32::Storage::FileSystem::SearchPathW;
+
+    let mut buf = [0u16; 1024];
+    let n = unsafe {
+        SearchPathW(PCWSTR::null(), &HSTRING::from(name), w!(".exe"), Some(&mut buf), None)
+    } as usize;
+    if n > 0 && n < buf.len() { wide_str(&buf) } else { None }
+}
+
+/// Lê "App Paths" do registo (só leitura): é assim que "firefox.exe" ou
+/// "chrome.exe" funcionam sem estarem no PATH.
+fn app_path(name: &str) -> Option<String> {
+
+    use windows::Win32::System::Registry::{
+        RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+    };
+
+    let exe = if name.contains('.') { name.to_owned() } else { format!("{name}.exe") };
+    let key = HSTRING::from(format!(
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe}"
+    ));
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE].into_iter().find_map(|root| {
+        let mut buf = [0u16; 1024];
+        let mut bytes = std::mem::size_of_val(&buf) as u32;
+        let r = unsafe {
+            RegGetValueW(
+                root,
+                &key,
+                PCWSTR::null(),
+                RRF_RT_REG_SZ, // REG_EXPAND_SZ também passa, já expandido
+                None,
+                Some(buf.as_mut_ptr().cast()),
+                Some(&mut bytes),
+            )
+        };
+        if r.is_err() {
+            return None;
+        }
+        // Há instaladores que gravam o caminho entre aspas.
+        wide_str(&buf).map(|s| s.trim_matches('"').to_owned())
+    })
+}
+
+fn wide_str(buf: &[u16]) -> Option<String> {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    (end > 0).then(|| String::from_utf16_lossy(&buf[..end]))
+}
+
+/// Pede ao shell a imagem de um ficheiro ou app e copia os píxeis.
+fn shell_image(
+    path: &str,
+    flags: windows::Win32::UI::Shell::SIIGBF,
+) -> Option<crate::icons::IconImage> {
+
+    use windows::Win32::Foundation::SIZE;
+    use windows::Win32::Graphics::Gdi::DeleteObject;
+    use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName};
+
+    const LADO: i32 = 256;
+    unsafe {
+        let item: IShellItemImageFactory =
+            SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
+        let bmp = item.GetImage(SIZE { cx: LADO, cy: LADO }, flags).ok()?;
+        let img = bitmap_pixels(bmp);
+        let _ = DeleteObject(bmp.into());
+        img
+    }
+}
+
+/// Segunda via, se o shell falhar: o ícone guardado dentro do .exe ou .ico.
+fn file_icon(path: &str) -> Option<crate::icons::IconImage> {
+
+    use windows::Win32::Foundation::S_OK;
+    use windows::Win32::Graphics::Gdi::DeleteObject;
+    use windows::Win32::UI::Shell::SHDefExtractIconW;
+    use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
+
+    unsafe {
+        let mut icon = HICON::default();
+        // S_FALSE quer dizer "ficheiro sem ícone", por isso só serve S_OK.
+        let hr = SHDefExtractIconW(&HSTRING::from(path), 0, 0, Some(&mut icon), None, 256);
+        if hr != S_OK || icon.is_invalid() {
+            return None;
+        }
+        let mut info = ICONINFO::default();
+        let img = GetIconInfo(icon, &mut info).ok().and_then(|()| {
+            let img = bitmap_pixels(info.hbmColor);
+            let _ = DeleteObject(info.hbmColor.into());
+            let _ = DeleteObject(info.hbmMask.into());
+            img
+        });
+        let _ = DestroyIcon(icon);
+        img
+    }
+}
+
+fn bitmap_pixels(
+    bmp: windows::Win32::Graphics::Gdi::HBITMAP,
+) -> Option<crate::icons::IconImage> {
+    use std::mem::size_of;
+    use windows::Win32::Graphics::Gdi::{
+        CreateCompatibleDC, DeleteDC, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
+        BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    };
+
+    let mut info = BITMAP::default();
+    let got = unsafe {
+        GetObjectW(
+            bmp.into(),
+            size_of::<BITMAP>() as i32,
+            Some((&mut info as *mut BITMAP).cast()),
+        )
+    };
+    let (w, h) = (info.bmWidth, info.bmHeight.abs());
+    if got == 0 || w <= 0 || h <= 0 {
+        return None;
+    }
+
+    let mut header = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h, // negativo: linhas de cima para baixo
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut px = vec![0u8; w as usize * h as usize * 4];
+    let lines = unsafe {
+        let dc = CreateCompatibleDC(None);
+        let lines = GetDIBits(
+            dc,
+            bmp,
+            0,
+            h as u32,
+            Some(px.as_mut_ptr().cast()),
+            &mut header,
+            DIB_RGB_COLORS,
+        );
+        let _ = DeleteDC(dc);
+        lines
+    };
+    if lines != h {
+        return None;
+    }
+    crate::icons::IconImage::from_bgra(w as usize, h as usize, px)
+}
+

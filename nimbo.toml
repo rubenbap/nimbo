@@ -1,0 +1,29 @@
+# Config da Nimbo. Edita, grava, e reinicia (menu do logótipo > Reiniciar a Nimbo).
+
+taskbar = "esconder"    # "esconder": a Nimbo ocupa o lugar da taskbar do Windows
+                        # "manter": a dock flutua por cima da taskbar
+dock_height = 52.0      # altura da dock (os ícones ocupam 70%)
+dock_background = false # vidro por trás dos ícones da dock
+bottom_margin = 8.0     # distância ao fundo do ecrã
+hover_zoom = 1.5        # ampliação ao passar o rato (1.0 = desligada, máx. 2.0)
+theme = "escuro"        # "escuro", "claro" ou "auto"
+glass = 0.3             # opacidade do vidro, de 0.05 a 0.9
+import_taskbar = true   # juntar as apps fixadas na taskbar do Windows
+show_system = true      # processador e memória na barra de menus
+show_music = true       # música na barra de menus
+show_airpods = true     # janela com a bateria ao ligar os AirPods
+
+# Apps fixas. As que estiverem abertas aparecem sempre, mesmo sem estar aqui.
+# target: .exe, pasta, atalho ou URI. Opcional: icon = 'C:\Icones\outro.png'
+
+[[apps]]
+name = "Explorador"
+target = "explorer.exe"
+
+[[apps]]
+name = "Definições"
+target = "ms-settings:"
+
+[[apps]]
+name = "Terminal"
+target = "wt.exe"

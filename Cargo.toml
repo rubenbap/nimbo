@@ -1,0 +1,64 @@
+[workspace]
+members = ["crates/*"]
+
+[workspace.dependencies]
+windows-core = "=0.62.2"
+windows-numerics = "0.3"
+
+[workspace.dependencies.windows]
+version = "=0.62.2"
+features = [
+    "Devices_Bluetooth", "Devices_Bluetooth_Advertisement", "Devices_Enumeration", "Devices_Radios",
+    "Networking_Connectivity", "Storage_Streams",
+    "Foundation", "Foundation_Collections", "Foundation_Numerics",
+    "Graphics", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Graphics_Effects",
+    "Media", "Media_Control", "System",
+    "UI", "UI_Composition", "UI_Composition_Desktop",
+    "Win32_Devices_Display", "Win32_Foundation", "Win32_Globalization",
+    "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Shutdown",
+    "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_DirectComposition", "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi",
+    "Win32_Security", "Win32_Storage_EnhancedStorage", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx",
+    "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_LibraryLoader",
+    "Win32_System_Power", "Win32_System_Registry", "Win32_System_SystemInformation",
+    "Win32_System_Threading", "Win32_System_Variant",
+    "Win32_System_WinRT", "Win32_System_WinRT_Composition", "Win32_System_WinRT_Graphics_Direct2D",
+    "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging",
+]
+
+[package]
+name = "nimbo"
+version = "0.2.0"
+edition = "2021"
+description = "Nimbo — dock e barra de menus de vidro para Windows 11, em Rust nativo"
+license = "MIT"
+
+# Dois binários: a barra e o processo de guarda.
+[[bin]]
+name = "nimbo"
+path = "src/main.rs"
+
+[[bin]]
+name = "nimbo-guard"
+path = "src/bin/guard.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+dirs = "5"
+
+[target.'cfg(windows)'.dependencies]
+smooth-compose = { path = "crates/compose" }
+smooth-motion = { path = "crates/motion" }
+smooth-shapes = { path = "crates/shapes" }
+windows = { workspace = true }
+windows-numerics = { workspace = true }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

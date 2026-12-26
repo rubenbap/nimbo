@@ -1,0 +1,251 @@
+//! O que o Control Center mostra e muda: rede, Bluetooth, som, brilho e AirPods.
+//! Vive em threads próprias, porque alguns destes pedidos demoram.
+
+use crate::platform;
+use crate::pods::{self, Pods};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use windows::core::{Ref, Result, HSTRING};
+use windows::Devices::Bluetooth::Advertisement::{
+    BluetoothLEAdvertisementReceivedEventArgs, BluetoothLEAdvertisementWatcher, BluetoothLEManufacturerData,
+};
+use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothDevice};
+use windows::Devices::Enumeration::{DeviceInformation, DeviceWatcher};
+use windows::Devices::Radios::{Radio, RadioKind, RadioState};
+use windows::Foundation::TypedEventHandler;
+use windows::Networking::Connectivity::NetworkInformation;
+use windows::Win32::Devices::Display::{
+    DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR, GetPhysicalMonitorsFromHMONITOR,
+    SetMonitorBrightness, PHYSICAL_MONITOR,
+};
+use windows::Win32::Foundation::POINT;
+use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+use windows::Win32::Media::Audio::{eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+use windows::Win32::System::WinRT::IBufferByteAccess;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct State {
+    /// `None`: o computador não tem.
+    pub wifi: Option<bool>,
+    pub bluetooth: Option<bool>,
+    pub network: String,
+    pub volume: f32,
+    pub muted: bool,
+    pub brightness: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Order {
+    /// O painel abriu: ler tudo.
+    Look,
+    Wifi,
+    Bluetooth,
+    Volume(f32),
+    Mute,
+    Brightness(f32),
+}
+
+fn volume() -> Result<IAudioEndpointVolume> {
+    unsafe {
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        all.GetDefaultAudioEndpoint(eRender, eMultimedia)?.Activate(CLSCTX_ALL, None)
+    }
+}
+
+/// O monitor principal, por DDC/CI. Muitos monitores de secretária aceitam.
+fn with_monitor<T>(f: impl FnOnce(&PHYSICAL_MONITOR) -> Option<T>) -> Option<T> {
+    unsafe {
+        let m = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        let mut n = 0;
+        GetNumberOfPhysicalMonitorsFromHMONITOR(m, &mut n).ok()?;
+        let mut v = vec![PHYSICAL_MONITOR::default(); n as usize];
+        GetPhysicalMonitorsFromHMONITOR(m, &mut v).ok()?;
+        let out = v.first().and_then(f);
+        let _ = DestroyPhysicalMonitors(&v);
+        out
+    }
+}
+fn brightness() -> Option<(u32, u32, u32)> {
+    with_monitor(|m| unsafe {
+        let (mut lo, mut now, mut hi) = (0, 0, 0);
+        // Cópia: a estrutura do Windows não garante o alinhamento do campo.
+        let h = m.hPhysicalMonitor;
+        (GetMonitorBrightness(h, &mut lo, &mut now, &mut hi) != 0 && hi > lo).then_some((lo, now, hi))
+    })
+}
+
+fn radio(kind: RadioKind) -> Option<Radio> {
+    Radio::GetRadiosAsync().ok()?.join().ok()?.into_iter().find(|r| r.Kind() == Ok(kind))
+}
+fn is_on(r: &Option<Radio>) -> Option<bool> {
+    r.as_ref().map(|r| r.State() == Ok(RadioState::On))
+}
+fn flip(r: &Option<Radio>) {
+    if let Some(r) = r {
+        let to = if is_on(&Some(r.clone())) == Some(true) { RadioState::Off } else { RadioState::On };
+        let _ = r.SetStateAsync(to).map(|a| a.join());
+    }
+}
+
+fn sound(s: &mut State) {
+    if let Ok(v) = volume() {
+        unsafe {
+            s.volume = v.GetMasterVolumeLevelScalar().unwrap_or(s.volume);
+            s.muted = v.GetMute().is_ok_and(|m| m.as_bool());
+        }
+    }
+}
+
+/// Atende os pedidos do painel e vai espreitando o volume, que muda por fora.
+pub fn run(orders: Receiver<Order>, news: Sender<State>, wake: impl Fn()) {
+    let _com = platform::init_com_free();
+    let _ = Radio::RequestAccessAsync().map(|a| a.join());
+    let (mut wifi, mut blue) = (None, None);
+    let mut range = None;
+    let mut s = State::default();
+    let mut last = None;
+    loop {
+        let mut todo = match orders.recv_timeout(Duration::from_secs(2)) {
+            Ok(o) => vec![o],
+            Err(RecvTimeoutError::Timeout) => vec![],
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        // Ao arrastar um regulador chegam muitos: do mesmo tipo só conta o último.
+        while let Ok(o) = orders.try_recv() {
+            if todo.last().is_some_and(|l| std::mem::discriminant(l) == std::mem::discriminant(&o)) && matches!(o, Order::Volume(_) | Order::Brightness(_)) {
+                todo.pop();
+            }
+            todo.push(o);
+        }
+        for o in todo {
+            match o {
+                Order::Look => {
+                    (wifi, blue) = (radio(RadioKind::WiFi), radio(RadioKind::Bluetooth));
+                    s.network = NetworkInformation::GetInternetConnectionProfile().and_then(|p| p.ProfileName()).map(|n| n.to_string()).unwrap_or_default();
+                    range = brightness();
+                    s.brightness = range.map(|(lo, now, hi)| (now.saturating_sub(lo)) as f32 / (hi - lo) as f32);
+                }
+                Order::Wifi => flip(&wifi),
+                Order::Bluetooth => flip(&blue),
+                Order::Volume(v) => {
+                    if let Ok(e) = volume() {
+                        unsafe {
+                            let _ = e.SetMasterVolumeLevelScalar(v, std::ptr::null());
+                            let _ = e.SetMute(false, std::ptr::null());
+                        }
+                    }
+                }
+                Order::Mute => {
+                    if let Ok(e) = volume() {
+                        unsafe {
+                            let now = e.GetMute().is_ok_and(|m| m.as_bool());
+                            let _ = e.SetMute(!now, std::ptr::null());
+                        }
+                    }
+                }
+                Order::Brightness(v) => {
+                    if let Some((lo, _, hi)) = range {
+                        let to = lo + ((hi - lo) as f32 * v).round() as u32;
+                        with_monitor(|m| unsafe {
+                            let h = m.hPhysicalMonitor;
+                            Some(SetMonitorBrightness(h, to))
+                        });
+                        s.brightness = Some(v);
+                    }
+                }
+            }
+        }
+        (s.wifi, s.bluetooth) = (is_on(&wifi), is_on(&blue));
+        sound(&mut s);
+        if last.as_ref() != Some(&s) {
+            last = Some(s.clone());
+            if news.send(s.clone()).is_err() {
+                return;
+            }
+            wake();
+        }
+    }
+}
+
+/// Ouve durante uns segundos os anúncios de AirPods que estejam mesmo ao lado.
+fn listen(time: Duration) -> Result<Option<Pods>> {
+    let best: Arc<Mutex<Option<(i16, Pods)>>> = Default::default();
+    let w = BluetoothLEAdvertisementWatcher::new()?;
+    let apple = BluetoothLEManufacturerData::new()?;
+    apple.SetCompanyId(0x004c)?;
+    w.AdvertisementFilter()?.Advertisement()?.ManufacturerData()?.Append(&apple)?;
+    let found = best.clone();
+    w.Received(&TypedEventHandler::new(move |_, e: Ref<BluetoothLEAdvertisementReceivedEventArgs>| {
+        let e = e.ok()?;
+        let near = e.RawSignalStrengthInDBm()?;
+        if near < -65 {
+            return Ok(()); // os de outra pessoa
+        }
+        for d in e.Advertisement()?.ManufacturerData()? {
+            let data = d.Data()?;
+            let len = data.Length()? as usize;
+            let bytes = unsafe { std::slice::from_raw_parts(windows::core::Interface::cast::<IBufferByteAccess>(&data)?.Buffer()?, len) };
+            if let (Some(p), Ok(mut b)) = (pods::parse(bytes), found.lock()) {
+                if b.as_ref().is_none_or(|b| near >= b.0) {
+                    *b = Some((near, p));
+                }
+            }
+        }
+        Ok(())
+    }))?;
+    w.Start()?;
+    let end = Instant::now() + time;
+    while Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(250));
+        // Com os dois lados lidos não é preciso esperar mais.
+        if best.lock().is_ok_and(|b| b.as_ref().is_some_and(|b| b.1.left.is_some() && b.1.right.is_some())) {
+            break;
+        }
+    }
+    w.Stop()?;
+    let out = best.lock().ok().and_then(|mut b| b.take()).map(|b| b.1);
+    Ok(out)
+}
+
+/// Avisa quando se ligam uns AirPods. Só há procura por rádio logo a seguir a
+/// um aparelho Bluetooth se ligar, nunca em contínuo.
+pub fn airpods(news: Sender<Pods>, wake: impl Fn()) {
+    let _com = platform::init_com_free();
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let watch = || -> Result<DeviceWatcher> {
+        let aqs = BluetoothDevice::GetDeviceSelectorFromConnectionStatus(BluetoothConnectionStatus::Connected)?;
+        let w = DeviceInformation::CreateWatcherAqsFilter(&aqs)?;
+        let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let r = ready.clone();
+        w.Added(&TypedEventHandler::new(move |_, d: Ref<DeviceInformation>| {
+            // Os que já estavam ligados no arranque não são novidade.
+            if r.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = tx.send(d.ok()?.Name()?.to_string());
+            }
+            Ok(())
+        }))?;
+        w.EnumerationCompleted(&TypedEventHandler::new(move |_, _| {
+            ready.store(true, std::sync::atomic::Ordering::Relaxed);
+            Ok(())
+        }))?;
+        // O Windows só mantém o observador atualizado se houver quem ouça tudo.
+        w.Updated(&TypedEventHandler::new(|_, _| Ok(())))?;
+        w.Removed(&TypedEventHandler::new(|_, _| Ok(())))?;
+        w.Start()?;
+        Ok(w)
+    };
+    let Ok(_watcher) = watch() else { return };
+    for name in rx {
+        let known = name.to_lowercase().contains("airpods");
+        let found = listen(Duration::from_secs(8)).ok().flatten();
+        let Some(mut p) = found.or_else(|| known.then(Pods::default)) else { continue };
+        p.name = HSTRING::from(name).to_string();
+        if news.send(p).is_err() {
+            return;
+        }
+        wake();
+    }
+}

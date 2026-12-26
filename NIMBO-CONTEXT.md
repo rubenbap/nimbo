@@ -1,0 +1,105 @@
+# Nimbo — documento de contexto (handoff)
+
+Este ficheiro resume **tudo** o que é preciso para continuar o projeto Nimbo
+num chat novo. Faz upload dele (e, se quiseres, do zip do projeto) no início
+da próxima conversa.
+
+---
+
+## 1. O que é a Nimbo
+
+Dock e barra de menus de vidro para **Windows 11**, em **Rust nativo**. Mistura a
+engenharia e o visual do **Smooth** (github.com/fursonek/smooth) com ideias do
+macOS. Antes chamava-se "Maré". Repo: https://github.com/rubenbap/nimbo
+
+**Regra central:** nada de problemas com antivírus, jogos ou anti-cheats. A
+Nimbo não injeta código, não usa hooks, não mexe em ficheiros do sistema e não
+pede administrador. Por omissão esconde a taskbar do Windows e fica no lugar
+dela; o processo de guarda repõe-na sempre. Com `taskbar = "manter"` flutua por
+cima. Em ecrã inteiro (jogos) sai da frente e deixa de trabalhar.
+
+**Licenças:** `crates/motion`, `shapes` e `compose` vêm do Smooth sob MIT. O
+resto do Smooth é GPL-3.0: **não copiar** nada de `core`, `platform` ou `shell`.
+
+## 2. Estado atual (v0.2, 26/12/2026)
+
+A v0.1 usava egui: ficava atrás da taskbar e o vidro saía cinzento. A v0.2 foi
+reescrita sobre o compositor do Windows (Windows.UI.Composition).
+
+- **Em cima, barra de menus tal e qual a do Mac** (pedido do Ruben): a toda a
+  largura, 28 px. Esquerda: logótipo (menu do sistema), app da frente, Janela.
+  Direita: música, processador, memória, rede, volume, Control Center, data.
+  Os menus são de vidro, desenhados pela Nimbo.
+- **Em baixo, só a dock**, com a ampliação do macOS: os ícones vizinhos
+  afastam-se. Sem fundo por omissão (`dock_background`). A conta é feita pelo compositor (`Bar::spread`).
+- **Control Center** (ícone na barra de menus): Wi-Fi/rede, Bluetooth, volume,
+  brilho por DDC/CI, música, captura, bloquear.
+- **AirPods**: ao ligarem-se, janela com a bateria, lida do anúncio Bluetooth.
+- Apps fixas + fixadas na taskbar + abertas, com ícones reais e indicador.
+- Clique: abre, traz para a frente ou minimiza. Meio: nova janela. Direito: menu.
+
+### Por fazer
+1. **Explorador com visual próprio** (pedido; app à parte, com as opções normais
+   do Windows no menu de contexto).
+2. Ícones da área de notificação; vários ecrãs (só há barra no principal).
+3. Pré-visualização de janelas (`compose/thumbs.rs` já o permite).
+4. Arranque automático; ícone no .exe; logótipos dos sites do Firefox.
+
+## 3. Estrutura
+
+```
+crates/          -> código MIT do Smooth, sem alterações
+src/main.rs      -> arranque
+src/window.rs    -> janelas, eventos, menu, reserva de espaço no ecrã
+src/bar.rs       -> tudo o que se vê
+src/platform.rs  -> perguntas ao Windows: janelas, ícones, música, carga
+src/quick.rs     -> rede, Bluetooth, som, brilho, deteção dos AirPods
+src/pods.rs      -> decifrar a bateria dos AirPods (com testes)
+src/taskbar.rs   -> esconder e repor a taskbar (usado também pelo guarda)
+src/model.rs     -> que janelas pertencem a que app (com testes)
+src/icons.rs     -> tratamento das imagens (com testes)
+src/config.rs    -> nimbo.toml
+src/bin/guard.rs -> guarda
+```
+
+## 4. Compilar e correr
+
+```powershell
+cargo build --release
+.\target\release\nimbo-guard.exe
+```
+
+Se a taskbar alguma vez não voltar: `nimbo-guard.exe --restore`. Se a barra não
+abrir, o motivo fica em `%LOCALAPPDATA%\nimbo\erro.txt`.
+
+## 5. Notas
+
+- O Wine não tem o compositor: a parte visual só se testa em Windows a sério.
+- Em Linux, `cargo test` corre a lógica (config, modelo, ícones).
+- Fechar a barra antes de compilar, senão o .exe está em uso.
+
+---
+
+## 6. Como retomar no próximo chat
+
+Começa com algo como:
+
+> "Continuação do projeto Nimbo (dock de vidro para Windows 11 em Rust).
+> Anexo o NIMBO-CONTEXT.md e o zip do projeto. O repo é
+> github.com/rubenbap/nimbo. Quero avançar com [arranque automático /
+> Control Center]."
+
+Se anexares o zip, extrai-se e continua-se diretamente. Se preferires, o
+código também está sempre atualizado no GitHub.
+
+---
+
+## 7. Logótipo
+
+Um **N inclinado em duas peças**: uma dobrada (haste e diagonal) e uma
+haste solta, separadas por um corte. **Sempre branco e sem fundo** (pedido). Segue o estilo de uma referência
+que o Ruben mandou, com desenho próprio. `assets/nimbo-mono.svg` é
+a versão escura, só para o README se ler no tema claro do GitHub.
+
+Já rejeitados: cristal "Ametista", nuvem com N, fita com sombras, N direito
+com corte na diagonal.
