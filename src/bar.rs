@@ -41,8 +41,6 @@ const PANEL: f32 = 324.0;
 const FIND: f32 = 620.0;
 const FIELD: f32 = 58.0;
 const HIT: f32 = 46.0;
-/// Quantas apps em segundo plano cabem na barra; as outras ficam num menu.
-const TRAY: usize = 5;
 const MONTH: f32 = 292.0;
 const DAY: f32 = 38.0;
 
@@ -57,8 +55,6 @@ pub enum Action {
     Search,
     /// Um resultado da pesquisa.
     Hit(usize),
-    /// Uma app em segundo plano.
-    Tray(usize),
     /// O tempo, na barra: abre também o calendário.
     Weather,
     /// Andar estes meses no calendário; 0 volta ao de hoje.
@@ -82,8 +78,8 @@ pub enum Menu {
     /// A app que está à frente.
     Front,
     Window,
-    /// Apps em segundo plano: uma, ou as que não couberam.
-    Tray(Option<usize>),
+    /// As apps em segundo plano.
+    Tray,
     /// Botão direito na dock; `None` fora de um ícone.
     Dock(Option<usize>),
 }
@@ -580,10 +576,6 @@ impl Bar {
         self.front().map_or("Ficheiros".into(), |i| i.name.chars().take(32).collect())
     }
 
-    /// Num ecrã estreito tapavam os menus da esquerda: vão todas para o menu.
-    fn tray_shown(&self) -> usize {
-        if self.size.0 < 1400.0 { 0 } else { TRAY }
-    }
     fn top_parts(&self) -> Vec<Part> {
         let sh = &self.gfx.shared;
         let wide = |t: &str, s, w| sh.measure(t, s, w, None).0.ceil();
@@ -623,12 +615,8 @@ impl Bar {
             let col = if plugged { self.colors.good } else if l < 0.2 { self.colors.bad } else { self.colors.accent };
             put(62.0, Action::Open("ms-settings:batterysaver"), Look::Ring('\u{E945}', l, col));
         }
-        let shown = self.tray_shown();
-        if self.tray.len() > shown {
-            put(26.0, Action::Menu(Menu::Tray(None)), Look::Glyph('\u{E70D}'));
-        }
-        for (n, t) in self.tray.iter().take(shown).enumerate().rev() {
-            put(28.0, Action::Tray(n), Look::Picture(t.key.clone()));
+        if !self.tray.is_empty() {
+            put(28.0, Action::Menu(Menu::Tray), Look::Glyph('\u{E70D}'));
         }
         if self.cfg.show_system {
             let hot = |v: f32| if v > 0.9 { self.colors.bad } else { self.colors.accent };
@@ -671,10 +659,6 @@ impl Bar {
                     }
                     Look::Text(t, weight) => d.text(t, r, text(13.0, *weight, Align::Center, p.text)),
                     Look::Glyph(g) => d.icon(*g, r, 14.0, p.text),
-                    Look::Picture(key) => match self.pictures.get(key) {
-                        Some(b) => d.image_fit(b, r.center(17.0, 17.0), 1.0),
-                        None => d.icon('\u{E71D}', r, 13.0, p.dim),
-                    },
                     // Os medidores têm a camada deles.
                     Look::Ring(..) if part.act == Action::Load => {}
                     Look::Ring(g, v, col) => gauge(d, r, *g, *v, *col, &p),
@@ -896,17 +880,7 @@ impl Bar {
                 Row::Line,
                 key('\u{E711}', "Fechar janela", "Alt+F4", Do::Close(vec![self.active])),
             ],
-            Menu::Tray(Some(n)) => match self.tray.get(n) {
-                Some(t) => vec![
-                    Row::Head(t.key.clone(), t.name.chars().take(28).collect(), "Em segundo plano".into()),
-                    Row::Line,
-                    item('\u{E8A7}', "Abrir", open(&t.target)),
-                    item('\u{E838}', "Mostrar na pasta", Do::Reveal(t.target.clone())),
-                    item('\u{E9D9}', "Gestor de Tarefas", open("taskmgr.exe")),
-                ],
-                None => vec![],
-            },
-            Menu::Tray(None) => (self.tray.iter().skip(self.tray_shown()))
+            Menu::Tray => (self.tray.iter())
                 .map(|t| Row::Item(Entry { glyph: '\u{E71D}', text: t.name.chars().take(38).collect(), hint: "", act: open(&t.target), picture: Some(t.key.clone()) }))
                 .collect(),
             Menu::Dock(n) => match n.and_then(|n| self.items.get(n)) {
@@ -1595,9 +1569,6 @@ impl Bar {
         self.tray = t;
         self.refresh_top()
     }
-    pub fn tray(&self, n: usize) -> Option<&Tray> {
-        self.tray.get(n)
-    }
     pub fn set_news(&mut self, v: String) -> Result<()> {
         self.news = Some(v);
         self.paint_top()
@@ -1608,9 +1579,6 @@ impl Bar {
             fade(&i.art.visual, Some(0.0), 1.0, self.motion.content_in(), Duration::ZERO)?;
         }
         self.pictures.insert(key.into(), b);
-        if key.starts_with("t:") {
-            self.paint_top()?;
-        }
         Ok(())
     }
     pub fn set_active(&mut self, h: isize) -> Result<()> {
@@ -1807,8 +1775,7 @@ impl Bar {
             (Action::Music(PlayerKey::Next), _) => "Seguinte",
             (Action::Order(Order::Mute), _) if self.rolled => return Some(format!("Som {:.0}%", self.quick.volume * 100.0)),
             (Action::Search, _) => "Pesquisar",
-            (Action::Menu(Menu::Tray(_)), _) => "Mais apps",
-            (Action::Tray(n), _) => return self.tray.get(*n).map(|t| t.name.chars().take(32).collect()),
+            (Action::Menu(Menu::Tray), _) => "Segundo plano",
             (Action::Weather, _) => self.weather.as_ref()?.words,
             (Action::Order(Order::Mute), _) if self.quick.muted => "Repor som",
             (Action::Order(Order::Mute), _) => "Silenciar",
@@ -1962,5 +1929,4 @@ enum Look {
     Glyph(char),
     Ring(char, f32, Color),
     Song(String),
-    Picture(String),
 }

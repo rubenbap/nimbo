@@ -722,11 +722,7 @@ impl App {
             }
             Event::Right(x, y) => {
                 self.close_all()?;
-                if let (Some(Action::Tray(n)), true) = (self.screens[s].bar.action_at(x, y), y <= TOP * self.screens[s].at.k) {
-                    let at = self.screens[s].bar.left_of(x, y);
-                    self.screens[s].bar.leave()?;
-                    self.screens[s].bar.open_menu(Menu::Tray(Some(n)), at)?;
-                } else if y > TOP * self.screens[s].at.k {
+                if y > TOP * self.screens[s].at.k {
                     let n = match self.screens[s].bar.action_at(x, y) {
                         Some(Action::App(n)) => Some(n),
                         _ => None,
@@ -1361,11 +1357,6 @@ impl App {
             }
             Action::Search => self.open_find(s)?,
             Action::Hit(n) => self.take(n)?,
-            Action::Tray(n) => {
-                if let Some(t) = self.screens[s].bar.tray(n) {
-                    launch(t.target.clone());
-                }
-            }
             Action::Turn(n) => self.screens[s].bar.turn(n)?,
         }
         Ok(None)

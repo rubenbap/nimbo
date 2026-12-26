@@ -2,8 +2,8 @@
 #include <winver.h>
 1 ICON "favicon.ico"
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 0,5,2,0
-PRODUCTVERSION 0,5,2,0
+FILEVERSION 0,5,3,0
+PRODUCTVERSION 0,5,3,0
 FILETYPE VFT_APP
 BEGIN
   BLOCK "StringFileInfo"
@@ -12,8 +12,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "Nimbo"
       VALUE "ProductName", "Nimbo"
-      VALUE "FileVersion", "0.5.2"
-      VALUE "ProductVersion", "0.5.2"
+      VALUE "FileVersion", "0.5.3"
+      VALUE "ProductVersion", "0.5.3"
     END
   END
   BLOCK "VarFileInfo"
