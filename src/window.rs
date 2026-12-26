@@ -16,7 +16,7 @@ use smooth_compose::Gfx;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::{w, Interface, Result, BOOL};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM, COLORREF};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_HOSTBACKDROPBRUSH};
@@ -127,6 +127,10 @@ struct App {
     states: Receiver<State>,
     orders: Sender<Order>,
     pods: Receiver<Pods>,
+    /// Janelas do Explorador do Windows já vistas.
+    explorers: HashSet<isize>,
+    /// Até quando deixar abrir o do Windows, a pedido.
+    spare: Option<Instant>,
     away: bool,
     inside: bool,
     dance: u32,
@@ -190,6 +194,10 @@ pub fn run(guard: Option<u32>) -> Result<End> {
         if cfg.import_taskbar {
             pins.extend(platform::taskbar_pins());
         }
+        // Com o nosso a substituí-lo, o do Windows não precisa de botão.
+        if cfg.replace_explorer && pins.iter().any(|p| p.target == model::FILES) {
+            pins.retain(|p| !p.exes.iter().any(|e| e == "explorer.exe"));
+        }
 
         let back = input.0 as isize;
         let (jobs, icons) = icon_thread(back);
@@ -220,6 +228,8 @@ pub fn run(guard: Option<u32>) -> Result<End> {
             states,
             orders,
             pods,
+            explorers: HashSet::new(),
+            spare: None,
             away: false,
             inside: false,
             dance: 0,
@@ -227,6 +237,8 @@ pub fn run(guard: Option<u32>) -> Result<End> {
             cfg,
         };
         app.load.read();
+        // As que já estavam abertas ficam como estão.
+        app.explorers = app.windows.list().iter().filter(|w| is_explorer(w)).map(|w| w.hwnd).collect();
         app.refresh()?;
         app.bar.layout()?;
 
@@ -487,7 +499,20 @@ impl App {
 
     /// Lê as janelas abertas e pede os ícones que faltarem.
     fn refresh(&mut self) -> Result<()> {
-        let items = model::items(&self.pins, &self.windows.list());
+        let wins = self.windows.list();
+        if self.cfg.replace_explorer {
+            self.explorers.retain(|h| wins.iter().any(|w| w.hwnd == *h));
+            for w in wins.iter().filter(|w| is_explorer(w)) {
+                if self.explorers.insert(w.hwnd) && self.spare.take().is_none_or(|t| Instant::now() > t) {
+                    let h = w.hwnd;
+                    std::thread::spawn(move || {
+                        let _com = platform::init_com();
+                        platform::take_over(h);
+                    });
+                }
+            }
+        }
+        let items = model::items(&self.pins, &wins);
         for i in &items {
             if self.asked.insert(i.key.clone()) {
                 let _ = self.jobs.send(IconJob { key: i.key.clone(), target: i.target.clone(), icon: i.icon.clone() });
@@ -656,6 +681,10 @@ impl App {
                     launch(p.to_string_lossy().into_owned());
                 }
             }
+            Do::WindowsExplorer => {
+                self.spare = Some(Instant::now() + Duration::from_secs(6));
+                launch("explorer.exe".into());
+            }
             Do::Taskbar => {
                 if self.alone {
                     taskbar::restore();
@@ -672,6 +701,10 @@ impl App {
         }
         Ok(None)
     }
+}
+
+fn is_explorer(w: &model::Win) -> bool {
+    model::file_name(&w.exe) == "explorer.exe"
 }
 
 /// Fora da thread da barra: algumas apps demoram a responder.

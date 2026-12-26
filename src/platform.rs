@@ -10,10 +10,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 /// Lança uma app ou abre um URI, atalho ou pasta.
 pub fn launch(target: &str) {
     use windows::Win32::UI::Shell::ShellExecuteW;
-    let ours = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("nimbo-files.exe")));
-    let target = match ours {
+    let target = match files_exe() {
         _ if target != model::FILES => target.to_owned(),
-        Some(p) if p.exists() => p.to_string_lossy().into_owned(),
+        Some(p) => p.to_string_lossy().into_owned(),
         // Sem o nosso, serve o do Windows.
         _ => "explorer.exe".into(),
     };
@@ -163,6 +162,91 @@ pub fn fullscreen() -> bool {
             // Uma janela maximizada tem moldura; um ecrã inteiro não.
             && GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_CAPTION.0 != WS_CAPTION.0
     }
+}
+
+/// Onde está uma janela do Explorador do Windows.
+enum Folder {
+    /// Ainda a abrir.
+    Unknown,
+    /// Reciclagem, Painel de Controlo, um ZIP: só o do Windows sabe mostrar.
+    Special,
+    /// Pasta (vazia: "Este PC") e o ficheiro selecionado, se houver.
+    At(String, Option<String>),
+}
+
+/// Pergunta ao próprio Explorador, pela interface pública de automação dele.
+fn explorer_folder(h: isize) -> Folder {
+    use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, IServiceProvider, CLSCTX_ALL};
+    use windows::Win32::UI::Shell::{
+        IFolderView2, IPersistFolder2, IShellBrowser, IShellItem, IShellWindows, IWebBrowserApp, SHCreateItemFromIDList, SID_STopLevelBrowser, ShellWindows,
+        SIGDN, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH,
+    };
+    let name = |i: &IShellItem, how: SIGDN| unsafe {
+        let p = i.GetDisplayName(how).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0.cast()));
+        s
+    };
+    let ask = || -> windows::core::Result<Folder> {
+        unsafe {
+            let all: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
+            for i in 0..all.Count()? {
+                let Ok(w) = all.Item(&i.into()).and_then(|d| d.cast::<IWebBrowserApp>()) else { continue };
+                if w.HWND()?.0 as isize != h {
+                    continue;
+                }
+                let browser: IShellBrowser = w.cast::<IServiceProvider>()?.QueryService(&SID_STopLevelBrowser)?;
+                let view: IFolderView2 = browser.QueryActiveShellView()?.cast()?;
+                let id = view.GetFolder::<IPersistFolder2>()?.GetCurFolder()?;
+                let item = SHCreateItemFromIDList::<IShellItem>(id);
+                CoTaskMemFree(Some(id as *const _));
+                let item = item?;
+                if let Some(p) = name(&item, SIGDN_FILESYSPATH) {
+                    if !std::path::Path::new(&p).is_dir() {
+                        return Ok(Folder::Special);
+                    }
+                    let picked = view.GetSelection(false).ok().and_then(|s| s.GetItemAt(0).ok()).and_then(|i| name(&i, SIGDN_FILESYSPATH));
+                    return Ok(Folder::At(p, picked));
+                }
+                let id = name(&item, SIGDN_DESKTOPABSOLUTEPARSING).unwrap_or_default().to_lowercase();
+                return Ok(if id.contains("20d04fe0-3aea-1069-a2d8-08002b30309d") {
+                    Folder::At(String::new(), None)
+                } else if id.contains("f874310e-b6b7-47dc-bc84-b9e6b38f5903") || id.contains("679f85cb-0220-4080-b29b-5540cc05aab6") {
+                    // "Base" e "Acesso rápido": a nossa abre na pasta pessoal.
+                    Folder::At(dirs::home_dir().unwrap_or_default().to_string_lossy().into_owned(), None)
+                } else {
+                    Folder::Special
+                });
+            }
+            Ok(Folder::Unknown)
+        }
+    };
+    ask().unwrap_or(Folder::Unknown)
+}
+
+/// Troca uma janela do Explorador do Windows, acabada de abrir, pela nossa na
+/// mesma pasta. Sem hooks: pergunta-lhe onde está e pede-lhe para fechar.
+pub fn take_over(h: isize) {
+    let Some(ours) = files_exe() else { return };
+    for _ in 0..25 {
+        match explorer_folder(h) {
+            Folder::Special => return,
+            Folder::At(dir, picked) => {
+                let mut c = std::process::Command::new(&ours);
+                c.arg(if dir.is_empty() { model::THIS_PC } else { &dir }).args(picked);
+                // Só fecha a outra se a nossa tiver mesmo aberto.
+                if c.spawn().is_ok() {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    close(&[h]);
+                }
+                return;
+            }
+            Folder::Unknown => std::thread::sleep(std::time::Duration::from_millis(60)),
+        }
+    }
+}
+fn files_exe() -> Option<std::path::PathBuf> {
+    std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("nimbo-files.exe"))).filter(|p| p.exists())
 }
 
 /// Clique num botão com janelas: traz para a frente, passa à seguinte ou minimiza.

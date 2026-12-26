@@ -13,6 +13,8 @@ pub struct Entry {
     pub time: u64,
     /// Nota sob o nome: espaço livre de um disco, pasta de um resultado.
     pub note: String,
+    /// Parte ocupada de um disco, de 0 a 1.
+    pub used: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

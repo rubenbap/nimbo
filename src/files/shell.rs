@@ -69,7 +69,7 @@ pub fn drives() -> Vec<Entry> {
             let (mut free, mut total) = (0, 0);
             let _ = unsafe { GetDiskFreeSpaceExW(&r, None, Some(&mut total), Some(&mut free)) };
             let note = if total > 0 { format!("{} livres de {}", list::size_text(free), list::size_text(total)) } else { String::new() };
-            Some(Entry { name: format!("{label} ({letter}:)"), path: root, dir: true, size: total, note, ..Default::default() })
+            Some(Entry { name: format!("{label} ({letter}:)"), path: root, dir: true, size: total, note, used: if total > 0 { 1.0 - free as f32 / total as f32 } else { 0.0 }, ..Default::default() })
         })
         .collect()
 }
@@ -86,7 +86,7 @@ fn entry(f: &std::fs::DirEntry, hidden: bool) -> Option<Entry> {
     let name = f.file_name().to_string_lossy().into_owned();
     // Um atalho para uma pasta (junção) também se abre como pasta.
     let dir = m.is_dir() || (m.file_type().is_symlink() && f.path().is_dir());
-    Some(Entry { name, path, dir, size: if dir { 0 } else { m.len() }, time: m.last_write_time(), note: String::new() })
+    Some(Entry { name, path, dir, size: if dir { 0 } else { m.len() }, time: m.last_write_time(), ..Default::default() })
 }
 
 pub fn read(path: &str, hidden: bool) -> std::result::Result<Vec<Entry>, String> {

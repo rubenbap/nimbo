@@ -25,6 +25,8 @@ pub struct Config {
     pub glass: f32,
     /// Juntar as apps fixadas na taskbar do Windows.
     pub import_taskbar: bool,
+    /// Abrir o explorador da Nimbo sempre que o do Windows abrir uma pasta.
+    pub replace_explorer: bool,
     pub show_system: bool,
     pub show_music: bool,
     /// Avisar quando se ligam uns AirPods.
@@ -53,6 +55,7 @@ impl Default for Config {
             theme: "escuro".into(),
             glass: 0.3,
             import_taskbar: true,
+            replace_explorer: true,
             show_system: true,
             show_music: true,
             show_airpods: true,

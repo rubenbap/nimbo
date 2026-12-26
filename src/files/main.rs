@@ -35,7 +35,7 @@ fn main() {
 
 #[cfg(windows)]
 fn main() {
-    if let Err(e) = app::run(std::env::args().nth(1)) {
+    if let Err(e) = app::run(std::env::args().nth(1), std::env::args().nth(2)) {
         if let Some(d) = dirs::data_local_dir() {
             let _ = std::fs::create_dir_all(d.join("nimbo"));
             let _ = std::fs::write(d.join("nimbo").join("erro-ficheiros.txt"), format!("{e:?}"));

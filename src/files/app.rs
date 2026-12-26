@@ -43,6 +43,8 @@ const HEAD: f32 = 28.0;
 const ROW: f32 = 28.0;
 const CELL: (f32, f32) = (112.0, 124.0);
 const PIC: f32 = 64.0;
+/// Um disco em "Este PC": ícone ao lado, nome e barra de espaço.
+const DISK: (f32, f32) = (262.0, 84.0);
 
 const WM_NEWS: u32 = WM_APP + 1;
 const WM_CHANGED: u32 = WM_APP + 2;
@@ -323,7 +325,7 @@ unsafe fn hit(h: HWND, lp: LPARAM) -> u32 {
     })
 }
 
-pub fn run(start: Option<String>) -> Result<()> {
+pub fn run(start: Option<String>, pick: Option<String>) -> Result<()> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // Arrastar e largar exige o OLE completo, não só o COM.
@@ -375,7 +377,7 @@ pub fn run(start: Option<String>) -> Result<()> {
         let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some((&mut area as *mut RECT).cast()), Default::default());
         let (x, y) = ((area.left + area.right - w) / 2, (area.top + area.bottom - t) / 2);
         SetWindowPos(h, None, x, y.max(area.top), w, t, SWP_NOZORDER | SWP_FRAMECHANGED)?;
-        APP.with_borrow_mut(|a| a.as_mut().map(|a| a.start(start)).unwrap_or(Ok(())))?;
+        APP.with_borrow_mut(|a| a.as_mut().map(|a| a.start(start, pick)).unwrap_or(Ok(())))?;
         let _ = ShowWindow(h, SW_SHOWNORMAL);
         let _ = SetForegroundWindow(h);
 
@@ -440,8 +442,8 @@ impl App {
             })
             .unwrap_or(rgb(0x5b9bff));
         let mut colors = Palette::new(dark, tone, 0.6);
-        let s = (cfg.glass + 0.3).min(0.9);
-        colors.tint = if dark { (rgb(0x2c2c36).alpha(s), rgb(0x1a1a22).alpha(s)) } else { (Color::WHITE.alpha(s), rgb(0xe9e9f2).alpha(s)) };
+        let s = (cfg.glass + 0.18).min(0.9);
+        colors.tint = if dark { (rgb(0x24242e).alpha(s), rgb(0x15151c).alpha(s)) } else { (Color::WHITE.alpha(s), rgb(0xe9e9f2).alpha(s)) };
         colors.rim = colors.rim.alpha(0.0);
         let back = if platform::transparency() { Backdrop::Live } else { Backdrop::Solid };
         // Maior do que qualquer ecrã: assim nunca é preciso refazê-lo.
@@ -491,7 +493,7 @@ impl App {
         })
     }
 
-    fn start(&mut self, path: Option<String>) -> Result<()> {
+    fn start(&mut self, path: Option<String>, pick: Option<String>) -> Result<()> {
         // Os discos aparecem na barra lateral, por baixo dos favoritos.
         // Noutra thread: um disco de rede desligado pode demorar a responder.
         let (tell, back) = (self.tell.clone(), self.h.0 as isize);
@@ -501,7 +503,13 @@ impl App {
         });
         self.places.push(Place { name: "Este PC".into(), path: String::new(), glyph: '\u{E977}' });
         let home = dirs::home_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        self.open_dir(path.filter(|p| std::path::Path::new(p).is_dir()).unwrap_or(home), false);
+        let path = match path {
+            Some(p) if p == crate::model::THIS_PC => String::new(),
+            Some(p) if std::path::Path::new(&p).is_dir() => p,
+            _ => home,
+        };
+        self.open_dir(path, false);
+        self.tm().then = pick.into_iter().collect();
         self.resize()
     }
 
@@ -763,16 +771,25 @@ impl App {
         let y = self.top() + if self.icons { 0.0 } else { HEAD };
         rect(SIDE, y, (self.size.0 - SIDE).max(50.0), (self.size.1 - FOOT - y).max(50.0))
     }
+    /// Discos, em vez de ficheiros.
+    fn disks(&self) -> bool {
+        self.icons && self.t().path.is_empty()
+    }
+    fn cell(&self) -> (f32, f32) {
+        if self.disks() { DISK } else { CELL }
+    }
     fn columns(&self) -> usize {
-        if self.icons { (((self.area().w - 24.0) / CELL.0) as usize).max(1) } else { 1 }
+        if self.icons { (((self.area().w - 24.0) / self.cell().0) as usize).max(1) } else { 1 }
     }
     /// Onde fica o ficheiro `i`, com origem no topo do conteúdo.
     fn place(&self, i: usize) -> Rect {
         let a = self.area();
         if self.icons {
             let n = self.columns();
-            let gap = ((a.w - 24.0) / n as f32 - CELL.0).max(0.0);
-            rect(12.0 + (CELL.0 + gap) * (i % n) as f32 + gap / 2.0, 10.0 + CELL.1 * (i / n) as f32, CELL.0, CELL.1)
+            let c = self.cell();
+            // Os discos encostam à esquerda; os ficheiros espalham-se.
+            let gap = if self.disks() { 0.0 } else { ((a.w - 24.0) / n as f32 - c.0).max(0.0) };
+            rect(12.0 + (c.0 + gap) * (i % n) as f32 + gap / 2.0, 10.0 + c.1 * (i / n) as f32, c.0, c.1)
         } else {
             rect(10.0, 4.0 + ROW * i as f32, a.w - 20.0, ROW)
         }
@@ -810,7 +827,7 @@ impl App {
             return None;
         }
         let (x, y) = (x - a.x, y - a.y + self.t().scroll);
-        let first = if self.icons { ((y - 10.0) / CELL.1).max(0.0) as usize * self.columns() } else { ((y - 4.0) / ROW).max(0.0) as usize };
+        let first = if self.icons { ((y - 10.0) / self.cell().1).max(0.0) as usize * self.columns() } else { ((y - 4.0) / ROW).max(0.0) as usize };
         (first..(first + self.columns()).min(self.t().shown.len())).find(|i| {
             let r = self.place(*i);
             let r = if self.icons { r.inset(4.0, 2.0) } else { r };
@@ -1008,9 +1025,9 @@ impl App {
         self.put(&self.bar, x0, 0.0)
     }
 
-    /// Quase opaco, para os nomes se lerem sobre qualquer coisa.
+    /// Só um pouco mais escuro do que a barra lateral: a janela é um vidro só.
     fn sheet(&self) -> Color {
-        if self.colors.dark { rgb(0x17171d).alpha(0.82) } else { rgb(0xffffff).alpha(0.86) }
+        if self.colors.dark { rgb(0x101016).alpha(0.22) } else { Color::WHITE.alpha(0.3) }
     }
 
     fn kind(&self, e: &Entry) -> String {
@@ -1068,7 +1085,23 @@ impl App {
                     Some(b) => d.image_fit(b, r, 1.0),
                     None => d.icon(if e.dir { '\u{E8B7}' } else { '\u{E7C3}' }, r, r.w * 0.7, p.faint),
                 };
-                if icons {
+                if self.disks() {
+                    if let Some(c) = back {
+                        d.fill(r.inset(4.0, 4.0), 12.0, c);
+                    }
+                    picture(d, rect(r.x + 14.0, r.cy() - 24.0, 48.0, 48.0));
+                    let x = r.x + 74.0;
+                    let w = r.right() - 18.0 - x;
+                    d.text(&e.name, rect(x, r.y + 13.0, w, 18.0), text(13.0, 600, Align::Left, p.text));
+                    if e.size > 0 {
+                        let bar = rect(x, r.y + 36.0, w, 8.0);
+                        d.fill(bar, 4.0, p.track);
+                        // Vermelho quando está quase cheio.
+                        let col = if e.used > 0.9 { p.bad } else { p.accent };
+                        d.fill(rect(bar.x, bar.y, (w * e.used).max(8.0), bar.h), 4.0, col);
+                    }
+                    d.text(&e.note, rect(x, r.y + 50.0, w, 16.0), text(11.0, 400, Align::Left, p.dim));
+                } else if icons {
                     if let Some(c) = back {
                         d.fill(r.inset(4.0, 2.0), 10.0, c);
                     }
@@ -1083,8 +1116,6 @@ impl App {
                             let below = label.offset(0.0, 15.0);
                             if !two.is_empty() {
                                 d.text(&two, below, text(12.0, 400, Align::Center, p.text));
-                            } else if !e.note.is_empty() && t.path.is_empty() {
-                                d.text(&e.note, below, text(9.5, 400, Align::Center, p.dim));
                             }
                         }
                     }
@@ -1200,7 +1231,7 @@ impl App {
             }
             Event::Side(forward) => self.history(forward),
             Event::Wheel(n) => {
-                let to = self.t().goal - n * if self.icons { CELL.1 } else { ROW * 3.0 };
+                let to = self.t().goal - n * if self.icons { self.cell().1 } else { ROW * 3.0 };
                 self.scroll_to(to);
             }
             Event::Key(key) => self.key(key)?,
@@ -1528,7 +1559,7 @@ impl App {
         }
         let n = self.t().shown.len();
         let c = self.columns() as isize;
-        let page = ((self.area().h / if self.icons { CELL.1 } else { ROW }) as isize).max(1) * c;
+        let page = ((self.area().h / if self.icons { self.cell().1 } else { ROW }) as isize).max(1) * c;
         let step = match key {
             VK_LEFT => Some(-1),
             VK_RIGHT => Some(1),

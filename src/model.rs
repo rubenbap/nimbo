@@ -38,6 +38,8 @@ pub fn file_name(path: &str) -> String {
 
 /// O Explorador da Nimbo, na config e na dock.
 pub const FILES: &str = "nimbo:ficheiros";
+/// "Este PC", como argumento do nosso explorador.
+pub const THIS_PC: &str = "nimbo:pc";
 
 /// Executáveis que respondem por um destino.
 pub fn exes_of(target: &str, args: &str) -> Vec<String> {

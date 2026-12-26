@@ -9,6 +9,7 @@ hover_zoom = 1.5        # ampliação ao passar o rato (1.0 = desligada, máx. 2
 theme = "escuro"        # "escuro", "claro" ou "auto"
 glass = 0.3             # opacidade do vidro, de 0.05 a 0.9
 import_taskbar = true   # juntar as apps fixadas na taskbar do Windows
+replace_explorer = true # abrir o explorador da Nimbo em vez do do Windows (Win+E, etc.)
 show_system = true      # processador e memória na barra de menus
 show_music = true       # música na barra de menus
 show_airpods = true     # janela com a bateria ao ligar os AirPods
@@ -21,10 +22,6 @@ show_airpods = true     # janela com a bateria ao ligar os AirPods
 [[apps]]
 name = "Ficheiros"
 target = "nimbo:ficheiros"
-
-[[apps]]
-name = "Explorador"
-target = "explorer.exe"
 
 [[apps]]
 name = "Definições"

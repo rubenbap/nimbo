@@ -37,7 +37,9 @@ reescrita sobre o compositor do Windows (Windows.UI.Composition).
 - **AirPods**: ao ligarem-se, janela com a bateria, lida do anúncio Bluetooth.
 - **Explorador** (`nimbo-files.exe`, pedido do Ruben): app à parte ao estilo do
   Finder. Barra lateral, abas, caminho clicável, procura nas subpastas, ícones e
-  lista. O menu do botão direito, copiar, apagar e arrastar são os do Windows.
+  lista. Com `replace_explorer`, quando o do Windows abre uma pasta (Win+E,
+  outras apps) a Nimbo abre o dela no mesmo sítio e fecha-o, sem hooks
+  (`platform::take_over`). O menu do botão direito, copiar, apagar e arrastar são os do Windows.
 - Apps fixas + fixadas na taskbar + abertas, com ícones reais e indicador.
 - Clique: abre, traz para a frente ou minimiza. Meio: nova janela. Direito: menu.
 

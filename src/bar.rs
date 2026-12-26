@@ -79,6 +79,8 @@ pub enum Do {
     Lock,
     PowerOff,
     Config,
+    /// O do Windows, sem a Nimbo o trocar pelo dela.
+    WindowsExplorer,
     Taskbar,
     Restart,
     Quit,
@@ -633,6 +635,7 @@ impl Bar {
                     Row::Line,
                     item('\u{E946}', "Acerca deste PC", open("ms-settings:about")),
                     key('\u{E713}', "Definições do sistema…", "Win+I", open("ms-settings:")),
+                    item('\u{EC50}', "Explorador do Windows", Do::WindowsExplorer),
                     item('\u{E719}', "Microsoft Store…", open("ms-windows-store:")),
                     key('\u{E9D9}', "Gestor de Tarefas", "Ctrl+Shift+Esc", open("taskmgr.exe")),
                     Row::Line,
