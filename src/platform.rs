@@ -21,6 +21,11 @@ pub fn launch(target: &str) {
     }
 }
 
+/// Executável de uma janela, em minúsculas e sem o caminho.
+pub fn exe_of(h: isize) -> String {
+    model::file_name(&process_of(inner_window(HWND(h as _))).0)
+}
+
 fn class_of(h: HWND) -> String {
     let mut buf = [0u16; 128];
     let n = unsafe { GetClassNameW(h, &mut buf) } as usize;
@@ -148,6 +153,46 @@ const SHELL: [&str; 6] = ["Progman", "WorkerW", "Shell_TrayWnd", "Shell_Secondar
 
 pub fn foreground() -> isize {
     unsafe { GetForegroundWindow().0 as isize }
+}
+
+/// Onde estão os botões da janela da frente, no ecrã: (x, y, largura, altura).
+/// `None` se não os tiver, se for das nossas, ou se não nos deixar mexer-lhe.
+pub fn caption_buttons(h: isize, k: f32) -> Option<(i32, i32, i32, i32)> {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_EXTENDED_FRAME_BOUNDS};
+    let w = HWND(h as _);
+    unsafe {
+        if !on_bar(w) || IsIconic(w).as_bool() || class_of(w).starts_with("Nimbo") {
+            return None;
+        }
+        let style = GetWindowLongPtrW(w, GWL_STYLE) as u32;
+        if style & (WS_MINIMIZEBOX.0 | WS_THICKFRAME.0) == 0 {
+            return None;
+        }
+        // Uma app de administrador recusa mensagens nossas: ficam os botões dela.
+        PostMessageW(Some(w), WM_NULL, WPARAM(0), LPARAM(0)).ok()?;
+        let (mut all, mut seen, mut b) = (RECT::default(), RECT::default(), RECT::default());
+        let size = std::mem::size_of::<RECT>() as u32;
+        GetWindowRect(w, &mut all).ok()?;
+        DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, (&mut seen as *mut RECT).cast(), size).ok()?;
+        let _ = DwmGetWindowAttribute(w, DWMWA_CAPTION_BUTTON_BOUNDS, (&mut b as *mut RECT).cast(), size);
+        // Muitas apps desenham os seus: a medida normal do Windows serve quase sempre.
+        let wide = if b.right > b.left { b.right - b.left } else { (138.0 * k) as i32 }.max((138.0 * k) as i32);
+        let tall = ((b.bottom - b.top).max((32.0 * k) as i32)).min((40.0 * k) as i32);
+        let right = seen.right.min(GetSystemMetrics(SM_CXSCREEN));
+        let ok = seen.left >= -16 && seen.top >= 0 && right - wide > seen.left && seen.right <= GetSystemMetrics(SM_CXSCREEN) + 16;
+        // Um píxel para dentro, para não tapar a moldura.
+        ok.then_some((right - wide - 1, seen.top + 1, wide, tall))
+    }
+}
+/// A cor de um ponto do ecrã (0xRRGGBB): serve para imitar a barra de título.
+pub fn color_at(x: i32, y: i32) -> Option<u32> {
+    use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC, CLR_INVALID};
+    unsafe {
+        let dc = GetDC(None);
+        let c = GetPixel(dc, x, y).0;
+        ReleaseDC(None, dc);
+        (c != CLR_INVALID).then(|| (c & 0xff) << 16 | (c & 0xff00) | c >> 16 & 0xff)
+    }
 }
 
 /// Um jogo ou vídeo em ecrã inteiro no ecrã principal: a barra sai da frente.

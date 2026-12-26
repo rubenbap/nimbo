@@ -43,6 +43,7 @@ const WM_ORPHAN: u32 = WM_APP + 3;
 const FLASH: u32 = 0x8006;
 const SECOND: usize = 1;
 const DANCE: usize = 2;
+const LIGHTS: usize = 3;
 
 #[derive(Debug)]
 enum Event {
@@ -131,6 +132,10 @@ struct App {
     explorers: HashSet<isize>,
     /// Até quando deixar abrir o do Windows, a pedido.
     spare: Option<Instant>,
+    /// Onde estavam os botões da janela da frente, e há quantas voltas estão parados.
+    caption: Option<(isize, (i32, i32, i32, i32))>,
+    still: u32,
+    skip: Option<(isize, bool)>,
     away: bool,
     inside: bool,
     dance: u32,
@@ -230,6 +235,9 @@ pub fn run(guard: Option<u32>) -> Result<End> {
             pods,
             explorers: HashSet::new(),
             spare: None,
+            caption: None,
+            still: 0,
+            skip: None,
             away: false,
             inside: false,
             dance: 0,
@@ -260,6 +268,9 @@ pub fn run(guard: Option<u32>) -> Result<End> {
         }
         let _ = RegisterShellHookWindow(input);
         SetTimer(Some(input), SECOND, 1000, None);
+        if app.cfg.mac_buttons {
+            SetTimer(Some(input), LIGHTS, 40, None);
+        }
 
         let end = app.cycle();
         app.app_bar(ABM_REMOVE, false);
@@ -429,6 +440,7 @@ impl App {
                     }
                 }
             }
+            Event::Timer(LIGHTS) => self.track()?,
             Event::Timer(_) => return self.second(),
             Event::News => {
                 while let Ok((key, img)) = self.icons.try_recv() {
@@ -522,6 +534,39 @@ impl App {
             self.reshape();
         }
         self.bar.set_active(platform::foreground())
+    }
+
+    /// Segue a janela da frente para lhe pôr os botões do Mac. Enquanto ela se
+    /// mexe, ficam escondidos: assim nunca se veem a correr atrás dela.
+    fn track(&mut self) -> Result<()> {
+        const REST: u32 = 3;
+        let h = platform::foreground();
+        if self.skip.is_none_or(|s| s.0 != h) {
+            let exe = platform::exe_of(h);
+            self.skip = Some((h, self.cfg.mac_buttons_skip.iter().any(|s| s.eq_ignore_ascii_case(&exe))));
+        }
+        let wanted = !self.away && !self.bar.anything_open() && self.skip != Some((h, true));
+        let now = if wanted { platform::caption_buttons(h, self.k).map(|b| (h, b)) } else { None };
+        if now != self.caption {
+            (self.caption, self.still) = (now, 0);
+            if self.bar.set_lights(None)? {
+                self.reshape();
+            }
+            return Ok(());
+        }
+        self.still = self.still.saturating_add(1);
+        // A cor muda com o tema ou o separador: volta a vê-la de segundo a segundo.
+        if self.still != REST && self.still % 25 != 0 {
+            return Ok(());
+        }
+        let Some((h, (x, y, w, t))) = now else { return Ok(()) };
+        let Some(c) = platform::color_at(x - 3, y + t / 2) else { return Ok(()) };
+        let k = self.k;
+        let r = smooth_shapes::rect(x as f32 / k, y as f32 / k, w as f32 / k, t as f32 / k);
+        if self.bar.set_lights(Some((h, r, smooth_shapes::color::rgb(c))))? {
+            self.reshape();
+        }
+        Ok(())
     }
 
     /// Sai da frente de jogos e vídeos em ecrã inteiro.
@@ -643,6 +688,15 @@ impl App {
                 self.panel(false)?;
                 unsafe {
                     let _ = windows::Win32::System::Shutdown::LockWorkStation();
+                }
+            }
+            Action::Light(n) => {
+                if let Some((h, ..)) = self.bar.lights() {
+                    match n {
+                        0 => platform::close(&[h]),
+                        1 => platform::minimize(h),
+                        _ => platform::maximize(h),
+                    }
                 }
             }
             Action::Do(d) => {

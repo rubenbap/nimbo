@@ -40,6 +40,9 @@ reescrita sobre o compositor do Windows (Windows.UI.Composition).
   lista. Com `replace_explorer`, quando o do Windows abre uma pasta (Win+E,
   outras apps) a Nimbo abre o dela no mesmo sítio e fecha-o, sem hooks
   (`platform::take_over`). O menu do botão direito, copiar, apagar e arrastar são os do Windows.
+- **Botões do Mac nas janelas** (`mac_buttons`): desenhados por cima dos do
+  Windows na janela da frente (`App::track`), com a cor lida da barra de título.
+  Escondem-se enquanto ela se mexe. Exceções em `mac_buttons_skip`.
 - Apps fixas + fixadas na taskbar + abertas, com ícones reais e indicador.
 - Clique: abre, traz para a frente ou minimiza. Meio: nova janela. Direito: menu.
 

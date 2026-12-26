@@ -49,6 +49,8 @@ pub enum Action {
     Lock,
     /// Um título da barra de menus.
     Menu(Menu),
+    /// Botão da janela da frente: 0 fecha, 1 minimiza, 2 maximiza.
+    Light(u8),
     /// Uma linha de um menu aberto.
     Do(Do),
     /// Fundo de um painel: apanha o clique e não faz nada.
@@ -166,6 +168,10 @@ pub struct Bar {
     colors: Palette,
     top: Sheet,
     menu: Sheet,
+    /// Botões do Mac na janela da frente: janela, sítio e cor de fundo.
+    lights: Layer,
+    lights_on: Option<(isize, Rect, Color)>,
+    lights_hot: bool,
     menu_open: Option<(Menu, f32)>,
     menu_rows: Vec<Row>,
     menu_hot: Option<usize>,
@@ -177,7 +183,8 @@ pub struct Bar {
     pods: Sheet,
     label: Sheet,
     ready: bool,
-    label_for: Option<Action>,
+    /// O que a etiqueta diz e sobre que sítio.
+    label_for: Option<(String, i32)>,
     lens: Lens,
     /// Ícones por cima do vidro; a origem é o canto da dock em repouso.
     shelf: ContainerVisual,
@@ -274,6 +281,10 @@ impl Bar {
         // Fora do vidro, para continuarem à vista quando ele está desligado.
         dock_carrier.visual.Children()?.InsertAtTop(&shelf)?;
         let kids = root.Children()?;
+        // Por baixo de tudo o resto da Nimbo.
+        let lights = gfx.layer()?;
+        lights.visual.SetIsVisible(false)?;
+        kids.InsertAtTop(&lights.visual)?;
         for v in [&dock_carrier.visual, &top.glass.root, &label.glass.root, &pods.glass.root, &panel.glass.root, &menu.glass.root] {
             kids.InsertAtTop(v)?;
         }
@@ -290,6 +301,9 @@ impl Bar {
             colors,
             top,
             menu,
+            lights,
+            lights_on: None,
+            lights_hot: false,
             menu_open: None,
             menu_rows: vec![],
             menu_hot: None,
@@ -407,6 +421,13 @@ impl Bar {
         for n in 0..self.items.len() {
             v.push((rect(a.x + self.icon_x(n + 1), a.y, cell, tall), Action::App(n)));
         }
+        if let Some((_, r, _)) = self.lights_on {
+            let each = 20.0;
+            for i in 0..3u8 {
+                v.push((rect(r.right() - 72.0 + each * i as f32, r.y, each, r.h), Action::Light(i)));
+            }
+            v.push((r, Action::Nothing));
+        }
         self.spots = v;
         Ok(())
     }
@@ -423,7 +444,9 @@ impl Bar {
         }
         let more = if self.wide { self.spread(self.reach()) } else { 0.0 };
         let d = self.dock.at;
-        vec![self.top.at.scale(self.k), rect(d.x - more, d.y, d.w + more * 2.0, self.floor - d.y).scale(self.k)]
+        let mut v = vec![self.top.at.scale(self.k), rect(d.x - more, d.y, d.w + more * 2.0, self.floor - d.y).scale(self.k)];
+        v.extend(self.lights_on.map(|l| l.1.scale(self.k)));
+        v
     }
 
     // ---- Barra de menus ----
@@ -556,6 +579,39 @@ impl Bar {
     }
     pub fn dancing(&self) -> bool {
         self.cfg.show_music && self.song.as_ref().is_some_and(|s| s.playing)
+    }
+
+    // ---- Botões das janelas ----
+
+    /// Põe, muda ou tira os botões do Mac. Devolve se a zona do rato mudou.
+    pub fn set_lights(&mut self, to: Option<(isize, Rect, Color)>) -> Result<bool> {
+        if to == self.lights_on {
+            return Ok(false);
+        }
+        self.lights_on = to;
+        self.lights_hot = false;
+        self.paint_lights()?;
+        self.find_spots()?;
+        Ok(true)
+    }
+    pub fn lights(&self) -> Option<(isize, Rect, Color)> {
+        self.lights_on
+    }
+    fn paint_lights(&self) -> Result<()> {
+        self.lights.visual.SetIsVisible(self.lights_on.is_some())?;
+        let Some((_, r, back)) = self.lights_on else { return Ok(()) };
+        self.lights.paint(r.w, r.h, self.k, |d| {
+            d.fill(d.area(), 0.0, back);
+            for (i, (col, glyph)) in [(0xff5f57, '\u{E8BB}'), (0xfebc2e, '\u{E921}'), (0x28c840, '\u{E922}')].into_iter().enumerate() {
+                let (x, y) = (r.w - 62.0 + 20.0 * i as f32, r.h / 2.0);
+                d.circle(x, y, 6.5, rgb(col));
+                if self.lights_hot {
+                    d.icon(glyph, rect(x - 7.0, y - 7.0, 14.0, 14.0), 6.5, Color::BLACK.alpha(0.65));
+                }
+            }
+        })?;
+        let r = r.scale(self.k);
+        self.lights.visual.SetOffset(v3(r.x.round(), r.y.round()))
     }
 
     // ---- Menus ----
@@ -1188,6 +1244,11 @@ impl Bar {
                 self.paint_menu()?;
             }
         }
+        let on = matches!(self.spot(x, y), Some((_, Action::Light(_))));
+        if on != self.lights_hot {
+            self.lights_hot = on;
+            self.paint_lights()?;
+        }
         let d = self.dock.at;
         let more = if self.wide { self.spread(self.reach()) } else { 0.0 };
         let on = ly >= d.y && lx >= d.x - more && lx < d.right() + more && !self.anything_open();
@@ -1197,38 +1258,70 @@ impl Bar {
         Ok(shape)
     }
     pub fn leave(&mut self) -> Result<bool> {
+        if std::mem::take(&mut self.lights_hot) {
+            self.paint_lights()?;
+        }
         self.pressed = None;
         self.show_label(None)?;
         self.widen(None)
     }
 
+    /// Uma ou duas palavras sobre o que está debaixo do rato.
+    fn describe(&self, r: Rect, act: &Action) -> Option<String> {
+        if r.y > 0.0 {
+            return match act {
+                Action::App(n) => self.items.get(*n).map(|i| i.name.chars().take(48).collect()),
+                Action::Start => Some("Iniciar".into()),
+                _ => None,
+            };
+        }
+        let part = self.top_parts().into_iter().find(|p| p.at == r)?;
+        let playing = self.song.as_ref().is_some_and(|s| s.playing);
+        let t = match (&part.act, &part.look) {
+            (Action::Load, Look::Ring('\u{E950}', ..)) => "Processador",
+            (Action::Load, _) => "Memória",
+            (Action::Music(PlayerKey::Previous), _) => "Anterior",
+            (Action::Music(PlayerKey::Toggle), _) if playing => "Pausar",
+            (Action::Music(PlayerKey::Toggle), _) => "Reproduzir",
+            (Action::Music(PlayerKey::Next), _) => "Seguinte",
+            (Action::Order(Order::Mute), _) if self.quick.muted => "Repor som",
+            (Action::Order(Order::Mute), _) => "Silenciar",
+            (Action::Open("ms-settings:network"), _) if self.quick.wifi == Some(true) => "Wi-Fi",
+            (Action::Open("ms-settings:network"), _) => "Rede",
+            (Action::Open(_), _) => "Bateria",
+            (Action::Control, Look::Song(_)) => "A tocar",
+            (Action::Control, _) => "Centro de controlo",
+            (Action::Calendar, _) => "Calendário",
+            _ => return None,
+        };
+        Some(t.into())
+    }
+
     fn show_label(&mut self, spot: Option<(Rect, Action)>) -> Result<()> {
-        // Só a dock tem etiquetas, como no macOS.
-        let spot = spot.filter(|s| matches!(s.1, Action::App(_) | Action::Start) && !self.anything_open());
-        let to = spot.as_ref().map(|s| s.1.clone());
-        if to == self.label_for {
+        let spot = spot.filter(|_| !self.anything_open());
+        let to = spot.and_then(|(r, a)| Some((self.describe(r, &a)?, r)));
+        let id = to.as_ref().map(|(t, r)| (t.clone(), r.x as i32));
+        if id == self.label_for {
             return Ok(());
         }
-        let was = std::mem::replace(&mut self.label_for, to).is_some();
-        let Some((r, act)) = spot else {
+        let was = std::mem::replace(&mut self.label_for, id).is_some();
+        let Some((name, r)) = to else {
             return self.label.glass.pop_out(self.motion.content_out());
         };
-        let name = match act {
-            Action::App(n) => self.items.get(n).map(|i| i.name.clone()).unwrap_or_default(),
-            _ => "Iniciar".into(),
-        };
-        let name: String = name.chars().take(48).collect();
         let (w, h) = (self.gfx.shared.measure(&name, 12.5, 500, None).0.ceil() + 26.0, 28.0);
-        // Por cima do ícone já ampliado.
-        let up = self.art() * (self.cfg.hover_zoom - 1.0);
         let x = (r.cx() - w / 2.0).clamp(4.0, (self.size.0 - w - 4.0).max(4.0));
-        let at = self.px(rect(x, r.y - up - h - 6.0, w, h));
+        // Por baixo da barra de menus; na dock, por cima do ícone já ampliado.
+        let y = if r.y > 0.0 { r.y - self.art() * (self.cfg.hover_zoom - 1.0) - h - 6.0 } else { TOP + 5.0 };
+        // De uma ponta à outra do ecrã não desliza: aparece no sítio novo.
+        let near = was && (self.label.at.y - y).abs() < 1.0;
+        self.label.at = rect(x, y, w, h);
+        let at = self.px(self.label.at);
         let p = self.colors;
         self.label.layer.paint(w, h, self.k, |d| d.text(&name, d.area(), text(12.5, 500, Align::Center, p.text)))?;
         self.label.glass.pin(&self.label.holder, at.w, at.h)?;
-        self.label.glass.move_to(Shape { rect: at, radius: 10.0 * self.k }, self.motion.follow().filter(|_| was))?;
-        if !was {
-            self.label.glass.pop_in((at.cx(), at.bottom()), self.motion.popover())?;
+        self.label.glass.move_to(Shape { rect: at, radius: 10.0 * self.k }, self.motion.follow().filter(|_| near))?;
+        if !near {
+            self.label.glass.pop_in((at.cx(), if r.y > 0.0 { at.bottom() } else { at.y }), self.motion.popover())?;
         }
         Ok(())
     }

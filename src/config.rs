@@ -27,6 +27,10 @@ pub struct Config {
     pub import_taskbar: bool,
     /// Abrir o explorador da Nimbo sempre que o do Windows abrir uma pasta.
     pub replace_explorer: bool,
+    /// Botões de janela do Mac por cima dos do Windows.
+    pub mac_buttons: bool,
+    /// Apps onde não os pôr, pelo executável ("discord.exe").
+    pub mac_buttons_skip: Vec<String>,
     pub show_system: bool,
     pub show_music: bool,
     /// Avisar quando se ligam uns AirPods.
@@ -56,6 +60,8 @@ impl Default for Config {
             glass: 0.3,
             import_taskbar: true,
             replace_explorer: true,
+            mac_buttons: true,
+            mac_buttons_skip: vec![],
             show_system: true,
             show_music: true,
             show_airpods: true,
