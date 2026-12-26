@@ -27,12 +27,11 @@ use windows_numerics::{Vector2, Vector3};
 
 /// Altura da barra de menus.
 pub const TOP: f32 = 28.0;
-const START: &str = "nimbo:iniciar";
+pub const START: &str = "nimbo:iniciar";
 /// O logótipo numa só cor, para a barra de menus.
 const MONO: &str = "nimbo:mono";
-/// Margem interior da dock e espaço do traço que separa o botão Iniciar.
+/// Margem interior da dock.
 const PAD: f32 = 8.0;
-const SPLIT: f32 = 13.0;
 const PANEL: f32 = 324.0;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -84,6 +83,8 @@ pub enum Do {
     /// O do Windows, sem a Nimbo o trocar pelo dela.
     WindowsExplorer,
     Taskbar,
+    /// Passar a abrir com o Windows, ou deixar.
+    Startup(bool),
     Restart,
     Quit,
 }
@@ -375,7 +376,7 @@ impl Bar {
     pub fn layout(&mut self) -> Result<()> {
         let (m, k, first) = (self.motion, self.k, !std::mem::replace(&mut self.ready, true));
         let h = self.cfg.dock_height;
-        let w = PAD * 2.0 + self.cell() * (self.items.len() + 1) as f32 + SPLIT;
+        let w = PAD * 2.0 + self.cell() * (self.items.len() + 1) as f32;
         self.dock.at = rect(((self.size.0 - w) / 2.0).round(), self.floor - self.cfg.bottom_margin - h, w, h);
         let d = self.px(self.dock.at);
         let spring = m.panel().filter(|_| !first);
@@ -417,7 +418,7 @@ impl Bar {
         let (a, cell) = (self.dock.at, self.cell());
         // Até ao fundo do ecrã: atirar o rato para baixo também acerta.
         let tall = self.floor - a.y;
-        v.push((rect(a.x, a.y, PAD + cell + SPLIT / 2.0, tall), Action::Start));
+        v.push((rect(a.x, a.y, PAD + cell, tall), Action::Start));
         for n in 0..self.items.len() {
             v.push((rect(a.x + self.icon_x(n + 1), a.y, cell, tall), Action::App(n)));
         }
@@ -433,7 +434,7 @@ impl Bar {
     }
     /// Posição do ícone `n` na dock; o 0 é o botão Iniciar.
     fn icon_x(&self, n: usize) -> f32 {
-        PAD + self.cell() * n as f32 + if n > 0 { SPLIT } else { 0.0 }
+        PAD + self.cell() * n as f32
     }
 
     /// As zonas que recebem o rato, em píxeis da janela.
@@ -637,9 +638,11 @@ impl Bar {
         let item = |glyph: char, text: &str, act: Do| key(glyph, text, "", act);
         let open = |target: &str| Do::Launch(target.into());
         let mine = || {
+            let starts = crate::startup::enabled();
             let bar = if self.alone { "Mostrar a taskbar do Windows" } else { "Esconder a taskbar do Windows" };
             vec![
                 item('\u{E70F}', "Configuração da Nimbo…", Do::Config),
+                item(if starts { '\u{E73E}' } else { '\u{E7E8}' }, "Abrir com o Windows", Do::Startup(!starts)),
                 item('\u{E90E}', bar, Do::Taskbar),
                 item('\u{E72C}', "Reiniciar a Nimbo", Do::Restart),
                 item('\u{E711}', "Sair da Nimbo", Do::Quit),
@@ -687,7 +690,7 @@ impl Bar {
         match m {
             Menu::Nimbo => {
                 let mut v = vec![
-                    Row::Head(START.into(), "Nimbo".into(), format!("Versão {}", env!("CARGO_PKG_VERSION"))),
+                    Row::Head(MONO.into(), "Nimbo".into(), format!("Versão {}", env!("CARGO_PKG_VERSION"))),
                     Row::Line,
                     item('\u{E946}', "Acerca deste PC", open("ms-settings:about")),
                     key('\u{E713}', "Definições do sistema…", "Win+I", open("ms-settings:")),

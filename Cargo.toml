@@ -30,7 +30,7 @@ features = [
 
 [package]
 name = "nimbo"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Nimbo — dock e barra de menus de vidro para Windows 11, em Rust nativo"
 license = "MIT"
@@ -52,6 +52,9 @@ path = "src/files/main.rs"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 dirs = "5"
+
+[build-dependencies]
+embed-resource = "3"
 
 [target.'cfg(windows)'.dependencies]
 smooth-compose = { path = "crates/compose" }

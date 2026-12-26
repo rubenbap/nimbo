@@ -15,6 +15,8 @@ mod platform;
 #[cfg(windows)]
 mod quick;
 #[cfg(windows)]
+mod startup;
+#[cfg(windows)]
 mod taskbar;
 #[cfg(windows)]
 mod window;

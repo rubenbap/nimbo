@@ -4,7 +4,7 @@
 //! recebe o rato é invisível e tem a forma da dock e da barra de menus, para que tudo o
 //! resto continue clicável por baixo.
 
-use crate::bar::{Action, Bar, Do, Menu, TOP};
+use crate::bar::{Action, Bar, Do, Menu, START, TOP};
 use crate::config::Config;
 use crate::icons::IconImage;
 use crate::model::{self, Pin};
@@ -247,6 +247,8 @@ pub fn run(guard: Option<u32>) -> Result<End> {
             cfg,
         };
         app.load.read();
+        // O botão Iniciar leva o logótipo do Windows, tirado do próprio Windows.
+        let _ = app.jobs.send(IconJob { key: START.into(), target: "winver.exe".into(), icon: None });
         // As que já estavam abertas ficam como estão.
         app.explorers = app.windows.list().iter().filter(|w| is_explorer(w)).map(|w| w.hwnd).collect();
         app.refresh()?;
@@ -515,7 +517,8 @@ impl App {
     fn refresh(&mut self) -> Result<()> {
         let wins = self.windows.list();
         if self.cfg.replace_explorer {
-            self.explorers.retain(|h| wins.iter().any(|w| w.hwnd == *h));
+            // Só esquece as que fecharam mesmo: ao abrir, saem e voltam à lista.
+            self.explorers.retain(|h| platform::exists(*h));
             for w in wins.iter().filter(|w| is_explorer(w)) {
                 if self.explorers.insert(w.hwnd) && self.spare.take().is_none_or(|t| Instant::now() > t) {
                     let h = w.hwnd;
@@ -747,6 +750,7 @@ impl App {
                 self.spare = Some(Instant::now() + Duration::from_secs(6));
                 launch("explorer.exe".into());
             }
+            Do::Startup(on) => crate::startup::set(on),
             Do::Taskbar => {
                 if self.alone {
                     taskbar::restore();

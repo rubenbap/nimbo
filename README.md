@@ -24,6 +24,15 @@ cargo build --release
 .\target\release\nimbo-guard.exe
 ```
 
+Para a instalar, com atalho no menu Iniciar e a abrir com o Windows:
+
+```powershell
+.\target\release\nimbo-guard.exe --install
+```
+
+Corre o mesmo comando para atualizar; a configuração mantém-se. `--uninstall`
+desfaz tudo.
+
 Menu do logótipo: configuração, mostrar a taskbar, reiniciar, sair.
 
 ## A taskbar volta sempre

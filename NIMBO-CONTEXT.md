@@ -21,7 +21,7 @@ cima. Em ecrã inteiro (jogos) sai da frente e deixa de trabalhar.
 **Licenças:** `crates/motion`, `shapes` e `compose` vêm do Smooth sob MIT. O
 resto do Smooth é GPL-3.0: **não copiar** nada de `core`, `platform` ou `shell`.
 
-## 2. Estado atual (v0.2, 26/12/2026)
+## 2. Estado atual (v0.3, 26/12/2026)
 
 A v0.1 usava egui: ficava atrás da taskbar e o vidro saía cinzento. A v0.2 foi
 reescrita sobre o compositor do Windows (Windows.UI.Composition).
@@ -47,6 +47,8 @@ reescrita sobre o compositor do Windows (Windows.UI.Composition).
   Só onde a janela confirma que os botões são os do Windows (`caption_buttons`) e
   a cor é lisa; no Discord, por exemplo, ficam os dele.
   Escondem-se enquanto ela se mexe. Exceções em `mac_buttons_skip`.
+- O botão Iniciar da dock tem o logótipo do Windows (ícone do `winver.exe`); o N
+  da Nimbo fica na barra de menus.
 - Apps fixas + fixadas na taskbar + abertas, com ícones reais e indicador.
 - Clique: abre, traz para a frente ou minimiza. Meio: nova janela. Direito: menu.
 
@@ -55,7 +57,7 @@ reescrita sobre o compositor do Windows (Windows.UI.Composition).
    os favoritos, repor as abas ao abrir.
 2. Ícones da área de notificação; vários ecrãs (só há barra no principal).
 3. Pré-visualização de janelas (`compose/thumbs.rs` já o permite).
-4. Arranque automático; ícone no .exe; logótipos dos sites do Firefox.
+4. Logótipos dos sites do Firefox.
 
 ## 3. Estrutura
 
@@ -68,6 +70,7 @@ src/platform.rs  -> perguntas ao Windows: janelas, ícones, música, carga
 src/quick.rs     -> rede, Bluetooth, som, brilho, deteção dos AirPods
 src/pods.rs      -> decifrar a bateria dos AirPods (com testes)
 src/taskbar.rs   -> esconder e repor a taskbar (usado também pelo guarda)
+src/startup.rs   -> instalar, atalho, abrir com o Windows
 src/model.rs     -> que janelas pertencem a que app (com testes)
 src/icons.rs     -> tratamento das imagens (com testes)
 src/config.rs    -> nimbo.toml
@@ -82,6 +85,9 @@ src/files/       -> o Explorador: app.rs (janela), shell.rs (Windows), list.rs
 cargo build --release
 .\target\release\nimbo-guard.exe
 ```
+
+Instalar ou atualizar: `nimbo-guard.exe --install` (copia para
+`%LOCALAPPDATA%\Programs\Nimbo`, atalho no Iniciar, abre com o Windows).
 
 Se a taskbar alguma vez não voltar: `nimbo-guard.exe --restore`. Se a barra não
 abrir, o motivo fica em `%LOCALAPPDATA%\nimbo\erro.txt`.

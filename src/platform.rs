@@ -311,23 +311,50 @@ fn explorer_folder(h: isize) -> Folder {
 /// Troca uma janela do Explorador do Windows, acabada de abrir, pela nossa na
 /// mesma pasta. Sem hooks: pergunta-lhe onde está e pede-lhe para fechar.
 pub fn take_over(h: isize) {
+    use std::sync::Mutex;
+    use std::time::Instant;
+    /// A última pasta que se abriu, e quando.
+    static LAST: Mutex<Option<(String, Instant)>> = Mutex::new(None);
     let Some(ours) = files_exe() else { return };
     for _ in 0..25 {
         match explorer_folder(h) {
             Folder::Special => return,
             Folder::At(dir, picked) => {
+                // O Windows às vezes cria duas janelas para o mesmo pedido.
+                let again = LAST.lock().is_ok_and(|mut l| {
+                    let now = Instant::now();
+                    let twice = l.as_ref().is_some_and(|(d, t)| *d == dir && now.duration_since(*t).as_millis() < 1500);
+                    *l = Some((dir.clone(), now));
+                    twice
+                });
+                if again {
+                    return close_for_good(h);
+                }
                 let mut c = std::process::Command::new(&ours);
                 c.arg(if dir.is_empty() { model::THIS_PC } else { &dir }).args(picked);
                 // Só fecha a outra se a nossa tiver mesmo aberto.
                 if c.spawn().is_ok() {
                     std::thread::sleep(std::time::Duration::from_millis(250));
-                    close(&[h]);
+                    close_for_good(h);
                 }
                 return;
             }
             Folder::Unknown => std::thread::sleep(std::time::Duration::from_millis(60)),
         }
     }
+}
+/// Enquanto ainda está a carregar, o Explorador pode ignorar o pedido.
+fn close_for_good(h: isize) {
+    for _ in 0..8 {
+        close(&[h]);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        if !exists(h) {
+            return;
+        }
+    }
+}
+pub fn exists(h: isize) -> bool {
+    unsafe { IsWindow(Some(HWND(h as _))).as_bool() }
 }
 fn files_exe() -> Option<std::path::PathBuf> {
     std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("nimbo-files.exe"))).filter(|p| p.exists())

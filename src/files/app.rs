@@ -366,6 +366,8 @@ pub fn run(start: Option<String>, pick: Option<String>) -> Result<()> {
             lpfnWndProc: Some(proc),
             hInstance: module.into(),
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            // O ícone guardado no .exe, para o Alt+Tab.
+            hIcon: LoadIconW(Some(module.into()), windows::core::PCWSTR(1 as _)).unwrap_or_default(),
             lpszClassName: w!("NimboFiles"),
             ..Default::default()
         });

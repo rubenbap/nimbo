@@ -3,11 +3,16 @@
 //!
 //!   nimbo-guard.exe            arranca a Nimbo
 //!   nimbo-guard.exe --restore  só repõe a taskbar do Windows
+//!   nimbo-guard.exe --install  instala, põe a abrir com o Windows e arranca
+//!   nimbo-guard.exe --uninstall  tira o atalho e o arranque, e fecha
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[cfg(windows)]
 #[path = "../taskbar.rs"]
 mod taskbar;
+#[cfg(windows)]
+#[path = "../startup.rs"]
+mod startup;
 
 #[cfg(not(windows))]
 fn main() {
@@ -27,6 +32,26 @@ fn main() {
     if std::env::args().any(|a| a == "--restore") {
         taskbar::restore();
         return;
+    }
+    if std::env::args().any(|a| a == "--install") {
+        startup::quit_running();
+        match startup::install() {
+            Ok(guard) => {
+                let _ = Command::new(guard).arg("--wait").spawn();
+            }
+            Err(e) => say(&format!("Não foi possível instalar a Nimbo.\n\n{e}")),
+        }
+        return;
+    }
+    if std::env::args().any(|a| a == "--uninstall") {
+        startup::uninstall();
+        startup::quit_running();
+        say("A Nimbo já não abre com o Windows.\n\nPara acabar, apaga a pasta %LOCALAPPDATA%\\Programs\\Nimbo.");
+        return;
+    }
+    if std::env::args().any(|a| a == "--wait") {
+        // Dá tempo ao guarda anterior para repor a taskbar e sair.
+        std::thread::sleep(Duration::from_millis(1500));
     }
     // Uma só Nimbo de cada vez.
     let _mutex = unsafe { CreateMutexW(None, true, w!("Local\\NimboGuard")) };
@@ -60,5 +85,14 @@ fn main() {
             return;
         }
         std::thread::sleep(Duration::from_millis(800));
+    }
+}
+
+#[cfg(windows)]
+fn say(text: &str) {
+    use windows::core::{w, HSTRING};
+    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_OK};
+    unsafe {
+        MessageBoxW(None, &HSTRING::from(text), w!("Nimbo"), MB_OK);
     }
 }
