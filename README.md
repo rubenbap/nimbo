@@ -42,7 +42,7 @@ Menu do logótipo: configuração, mostrar a taskbar, reiniciar, sair.
 
 ## O que vai à internet
 
-- O tempo, do Open-Meteo (`weather = ""` desliga).
+- O tempo, do Open-Meteo (só se puseres uma terra em `weather`).
 - De seis em seis horas, ver no GitHub se há uma versão nova (`updates = false`
   desliga). Só se descarrega depois de escolheres atualizar, e só se instala se
   o SHA-256 bater certo com o publicado.

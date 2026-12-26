@@ -102,7 +102,7 @@ impl Default for Config {
             show_music: true,
             show_airpods: true,
             show_trash: true,
-            weather: "Porto".into(),
+            weather: String::new(),
             other_screens: "tudo".into(),
             search: true,
             show_tray: true,

@@ -3,7 +3,7 @@
 //! Nada se descarrega sem se carregar em "Atualizar".
 
 /// Onde se publicam os programas. Tem de ser público: a Nimbo não leva senhas.
-pub const REPO: &str = "rubenbap/nimbo-releases";
+pub const REPO: &str = "rubenbap/nimbo";
 pub const FILES: [&str; 3] = ["nimbo.exe", "nimbo-guard.exe", "nimbo-files.exe"];
 
 #[derive(Clone, Debug, PartialEq)]
