@@ -122,6 +122,11 @@ abrir, o motivo fica em `%LOCALAPPDATA%\nimbo\erro.txt`.
 
 ## 5. Notas
 
+- **Anti-cheats** (regra do Ruben: nada que possa dar incompatibilidade): sem
+  injeção, hooks, leitura de memória, teclas simuladas nem administrador. De um
+  programa só se pede o nome (`PROCESS_QUERY_LIMITED_INFORMATION`), uma vez por
+  janela; a lista de processos só traz nomes. Com um jogo em ecrã inteiro
+  (`platform::AWAY`) não se faz nem isso, e a Nimbo esconde-se nesse ecrã.
 - **Gastar o mínimo** (exigência do Ruben): nada de perguntar ao Windows de
   tempos a tempos o que ele avisa sozinho. Música, volume e janelas chegam por
   avisos; só o relógio (1 s) e o processador/memória (2 s) são periódicos. Em

@@ -144,6 +144,11 @@ impl Windows {
             let _ = EnumWindows(Some(each), LPARAM(&mut found as *mut _ as isize));
         }
         self.known.retain(|k, _| found.iter().any(|h| h.0 as isize == *k));
+        // Com um jogo em ecrã inteiro não se pergunta nada sobre programas novos,
+        // nem sequer o nome: ficam para quando ele sair.
+        if AWAY.load(std::sync::atomic::Ordering::Relaxed) {
+            found.retain(|h| self.known.contains_key(&(h.0 as isize)));
+        }
         let mut v: Vec<Win> = found
             .into_iter()
             .map(|h| {

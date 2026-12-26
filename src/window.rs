@@ -849,6 +849,10 @@ impl App {
                     return Ok(None);
                 }
                 self.step_aside();
+                if self.away {
+                    self.stale = true;
+                    return Ok(None);
+                }
                 self.refresh()?;
             }
             Event::AppBar => {
@@ -983,7 +987,7 @@ impl App {
             let exe = platform::exe_of(h);
             self.skip = Some((h, self.cfg.mac_buttons_skip.iter().any(|s| s.eq_ignore_ascii_case(&exe))));
         }
-        let wanted = !self.away && !self.screens[0].bar.anything_open() && self.skip != Some((h, true));
+        let wanted = !platform::AWAY.load(Ordering::Relaxed) && !self.screens[0].bar.anything_open() && self.skip != Some((h, true));
         let now = if wanted { platform::frame_of(h).map(|r| (h, r)) } else { None };
         if now != self.caption {
             (self.caption, self.still, self.buttons) = (now, 0, None);
@@ -1048,6 +1052,8 @@ impl App {
         }
         self.away = self.screens.iter().all(|s| s.cover.is_some());
         platform::AWAY.store(self.screens.iter().any(|s| s.cover.is_some()), Ordering::Relaxed);
+        // O que abriu durante o jogo só se vê agora.
+        self.stale |= back;
         if back && self.screens[0].bar.dancing() {
             unsafe { SetTimer(Some(self.screens[0].input), DANCE, 420, None) };
         }
