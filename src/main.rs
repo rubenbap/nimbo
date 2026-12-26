@@ -5,9 +5,14 @@
 
 mod config;
 mod dates;
+#[path = "files/field.rs"]
+#[allow(dead_code)]
+mod field;
+mod find;
 mod icons;
 mod model;
 mod pods;
+mod update;
 mod weather;
 
 #[cfg(windows)]

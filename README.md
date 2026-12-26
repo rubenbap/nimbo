@@ -13,8 +13,10 @@ taskbar (ou flutua por cima dela), sem injeção, sem hooks e sem administrador.
 - Apps fixas e abertas, com os ícones reais e ampliação ao passar o rato.
 - Barra de menus como a do Mac: app da frente, música, processador, memória, horas.
 - Control Center, com escolha da saída de som, e bateria dos AirPods.
-- Calendário e tempo ([Open-Meteo](https://open-meteo.com), CC BY 4.0). É a única
-  coisa que vai à internet; `weather = ""` desliga.
+- Pesquisa com Alt+Espaço: apps, ficheiros, definições e contas.
+- Dock que se arruma com o rato; barra e dock também nos outros ecrãs.
+- Apps em segundo plano na barra de menus.
+- Calendário e tempo ([Open-Meteo](https://open-meteo.com), CC BY 4.0).
 - Reciclagem na dock; roda do rato no altifalante para mudar o som.
 - Explorador de ficheiros próprio, com abas e o menu normal do Windows.
 - Vidro desfocado ao vivo, com a cor do teu papel de parede.
@@ -37,6 +39,15 @@ Corre o mesmo comando para atualizar; a configuração mantém-se. `--uninstall`
 desfaz tudo.
 
 Menu do logótipo: configuração, mostrar a taskbar, reiniciar, sair.
+
+## O que vai à internet
+
+- O tempo, do Open-Meteo (`weather = ""` desliga).
+- De seis em seis horas, ver no GitHub se há uma versão nova (`updates = false`
+  desliga). Só se descarrega depois de escolheres atualizar, e só se instala se
+  o SHA-256 bater certo com o publicado.
+- Na pesquisa, "Procurar na internet" abre o browser. O que escreves não sai do
+  computador antes disso.
 
 ## A taskbar volta sempre
 

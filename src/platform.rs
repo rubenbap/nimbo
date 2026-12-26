@@ -5,6 +5,10 @@ use crate::model::{self, Pin, Win};
 use std::collections::HashMap;
 use windows::core::{w, Interface, BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::HGLOBAL;
+use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData};
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Lança uma app ou abre um URI, atalho ou pasta.
@@ -271,17 +275,164 @@ pub fn plain_color(x: i32, y: i32, tall: i32) -> Option<u32> {
     model::plain(&column)
 }
 
-/// Um jogo ou vídeo em ecrã inteiro no ecrã principal: a barra sai da frente.
-pub fn fullscreen() -> bool {
+
+/// Um ecrã: onde está, em píxeis, e a escala dele.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Monitor {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub k: f32,
+}
+/// Todos os ecrãs; o primeiro é o principal.
+pub fn monitors() -> Vec<Monitor> {
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    unsafe extern "system" fn each(m: HMONITOR, _: HDC, r: *mut RECT, out: LPARAM) -> BOOL {
+        let (r, out) = unsafe { (*r, &mut *(out.0 as *mut Vec<Monitor>)) };
+        let (mut dx, mut dy) = (96, 96);
+        let _ = unsafe { GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) };
+        out.push(Monitor { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top, k: dx as f32 / 96.0 });
+        true.into()
+    }
+    let mut v: Vec<Monitor> = vec![];
     unsafe {
-        let h = GetForegroundWindow();
+        let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut v as *mut _ as isize));
+    }
+    v.sort_by_key(|m| ((m.x, m.y) != (0, 0), m.x, m.y));
+    v
+}
+/// Se a janela ocupa o ecrã inteiro: um jogo ou um vídeo.
+pub fn covers(h: isize, m: &Monitor) -> bool {
+    let h = HWND(h as _);
+    unsafe {
         let mut r = RECT::default();
-        if h.is_invalid() || GetWindowRect(h, &mut r).is_err() || SHELL.contains(&class_of(h).as_str()) {
+        if h.is_invalid() || !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || GetWindowRect(h, &mut r).is_err() {
             return false;
         }
-        r.left <= 0 && r.top <= 0 && r.right >= GetSystemMetrics(SM_CXSCREEN) && r.bottom >= GetSystemMetrics(SM_CYSCREEN)
+        let class = class_of(h);
+        !SHELL.contains(&class.as_str()) && !class.starts_with("Nimbo")
+            && r.left <= m.x && r.top <= m.y && r.right >= m.x + m.w && r.bottom >= m.y + m.h
             // Uma janela maximizada tem moldura; um ecrã inteiro não.
             && GetWindowLongPtrW(h, GWL_STYLE) as u32 & WS_CAPTION.0 != WS_CAPTION.0
+    }
+}
+/// Se o meio da janela está neste ecrã.
+pub fn is_on(h: isize, m: &Monitor) -> bool {
+    let mut r = RECT::default();
+    let ok = unsafe { GetWindowRect(HWND(h as _), &mut r) }.is_ok();
+    let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    ok && x >= m.x && x < m.x + m.w && y >= m.y && y < m.y + m.h
+}
+pub fn cursor() -> (i32, i32) {
+    let mut p = windows::Win32::Foundation::POINT::default();
+    let _ = unsafe { GetCursorPos(&mut p) };
+    (p.x, p.y)
+}
+
+/// Uma pergunta de sim ou não; bloqueia a thread que a faz.
+pub fn ask(text: &str) -> bool {
+    unsafe { MessageBoxW(None, &HSTRING::from(text), w!("Nimbo"), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST) == IDYES }
+}
+
+/// Todas as apps do menu Iniciar.
+pub fn apps() -> Vec<crate::model::Pin> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{BHID_EnumItems, IEnumShellItems, IShellItem, SHCreateItemFromParsingName, SIGDN, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING};
+    let text = |i: &IShellItem, how: SIGDN| unsafe {
+        let p = i.GetDisplayName(how).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0.cast()));
+        s
+    };
+    let mut out = vec![];
+    unsafe {
+        let Ok(all) = SHCreateItemFromParsingName::<_, _, IShellItem>(w!("shell:AppsFolder"), None).and_then(|f| f.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems)) else {
+            return out;
+        };
+        loop {
+            let mut one = [None];
+            if all.Next(&mut one, None).is_err() {
+                return out;
+            }
+            let [Some(i)] = one else { return out };
+            if let (Some(name), Some(id)) = (text(&i, SIGDN_NORMALDISPLAY), text(&i, SIGDN_PARENTRELATIVEPARSING)) {
+                let low = name.to_lowercase();
+                // O menu Iniciar também traz desinstaladores e páginas de ajuda.
+                if !["desinstalar", "uninstall"].iter().any(|w| low.contains(w)) && !id.starts_with("http") {
+                    out.push(Pin { name, target: format!(r"shell:AppsFolder\{id}"), ..Default::default() });
+                }
+            }
+        }
+    }
+}
+
+/// Apps com ícone na área de notificação que estão a correr. O Windows não
+/// deixa ler essa área, mas guarda no registo quem já lá pôs um ícone.
+pub fn tray() -> Vec<String> {
+    let paths: Vec<String> = tray_paths().into_iter().filter(|p| {
+        let low = p.to_lowercase();
+        // Os do próprio Windows já cá têm lugar: rede, som, bateria.
+        !low.contains(r"\windows\") && !model::file_name(p).starts_with("nimbo") && std::path::Path::new(p).try_exists().unwrap_or(true)
+    }).collect();
+    if paths.is_empty() {
+        return vec![];
+    }
+    model::in_tray(paths, &running())
+}
+/// O nome de cada uma, para mostrar.
+pub fn tray_names(paths: &[String]) -> Vec<model::Tray> {
+    let name = |p: &str| Some(name_of(p, None)).filter(|n| !n.is_empty()).unwrap_or_else(|| model::file_name(p).trim_end_matches(".exe").into());
+    paths.iter().map(|p| model::Tray { key: format!("t:{}", p.to_lowercase()), name: name(p), target: p.clone() }).collect()
+}
+fn running() -> std::collections::HashSet<String> {
+    use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
+    let mut out = std::collections::HashSet::new();
+    unsafe {
+        let Ok(all) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let mut p = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut ok = Process32FirstW(all, &mut p).is_ok();
+        while ok {
+            out.extend(wide_str(&p.szExeFile).map(|n| n.to_lowercase()));
+            ok = Process32NextW(all, &mut p).is_ok();
+        }
+        let _ = CloseHandle(all);
+    }
+    out
+}
+fn tray_paths() -> Vec<String> {
+    use windows::Win32::System::Registry::{RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_SZ};
+    let mut out = vec![];
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, w!(r"Control Panel\NotifyIconSettings"), None, KEY_READ, &mut key).is_err() {
+            return out;
+        }
+        for i in 0.. {
+            let (mut name, mut n) = ([0u16; 256], 256u32);
+            if RegEnumKeyExW(key, i, Some(PWSTR(name.as_mut_ptr())), &mut n, None, None, None, None).is_err() {
+                break;
+            }
+            let (mut buf, mut size) = ([0u16; 1024], 2048u32);
+            let ok = RegGetValueW(key, PCWSTR(name.as_ptr()), w!("ExecutablePath"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut size)).is_ok();
+            out.extend(ok.then(|| wide_str(&buf)).flatten().and_then(|p| full_path(&p)));
+        }
+        let _ = RegCloseKey(key);
+    }
+    out
+}
+/// "{6D809377-…}\Steam\steam.exe": a primeira parte é uma pasta do Windows.
+fn full_path(p: &str) -> Option<String> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    let Some((id, rest)) = p.strip_prefix('{').and_then(|r| r.split_once('}')) else { return Some(p.into()) };
+    let id = u128::from_str_radix(&id.replace('-', ""), 16).ok()?;
+    unsafe {
+        let dir = SHGetKnownFolderPath(&windows::core::GUID::from_u128(id), KF_FLAG_DEFAULT, None).ok()?;
+        let s = dir.to_string().ok();
+        CoTaskMemFree(Some(dir.0.cast()));
+        Some(format!("{}{rest}", s?))
     }
 }
 
@@ -438,7 +589,8 @@ fn files_exe() -> Option<std::path::PathBuf> {
 }
 
 /// Uma mensagem que não prende a barra.
-pub fn say(text: &'static str) {
+pub fn say(text: impl Into<String>) {
+    let text: String = text.into();
     std::thread::spawn(move || unsafe {
         MessageBoxW(None, &HSTRING::from(text), w!("Nimbo"), MB_OK | MB_TOPMOST);
     });
@@ -1012,3 +1164,45 @@ fn raw_pixels(bmp: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<(usize, usi
     Some((w as usize, h as usize, px))
 }
 
+
+// ---- Texto na área de transferência ----
+
+#[allow(dead_code)]
+pub fn copy_text(h: HWND, s: &str) {
+    let wide: Vec<u16> = s.encode_utf16().chain([0]).collect();
+    unsafe {
+        if OpenClipboard(Some(h)).is_err() {
+            return;
+        }
+        let _ = EmptyClipboard();
+        if let Ok(m) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) {
+            let p = GlobalLock(m) as *mut u16;
+            if !p.is_null() {
+                p.copy_from_nonoverlapping(wide.as_ptr(), wide.len());
+                let _ = GlobalUnlock(m);
+                // A partir daqui a memória é do Windows.
+                let _ = SetClipboardData(CF_UNICODETEXT.0 as u32, Some(windows::Win32::Foundation::HANDLE(m.0)));
+            }
+        }
+        let _ = CloseClipboard();
+    }
+}
+#[allow(dead_code)]
+pub fn paste_text(h: HWND) -> String {
+    unsafe {
+        if OpenClipboard(Some(h)).is_err() {
+            return String::new();
+        }
+        let mut out = String::new();
+        if let Ok(d) = GetClipboardData(CF_UNICODETEXT.0 as u32) {
+            let m = HGLOBAL(d.0);
+            let p = GlobalLock(m) as *const u16;
+            if !p.is_null() {
+                out = PCWSTR(p).to_string().unwrap_or_default();
+                let _ = GlobalUnlock(m);
+            }
+        }
+        let _ = CloseClipboard();
+        out
+    }
+}

@@ -18,7 +18,13 @@ show_trash = true       # reciclagem no fim da dock
 weather = "Porto"       # terra para mostrar o tempo (usa a internet); "" desliga
 show_airpods = true     # janela com a bateria ao ligar os AirPods
 
-# Apps fixas. As que estiverem abertas aparecem sempre, mesmo sem estar aqui.
+other_screens = "tudo"  # noutros ecrãs: "tudo", "barra" (sem dock) ou "nada"
+search = true           # pesquisa com Alt+Espaço
+show_tray = true        # apps em segundo plano na barra de menus
+updates = true          # ver se há uma versão nova da Nimbo
+
+# Apps fixas. Depois de arrumares a dock com o rato, manda o que lá ficou, até
+# escolheres "Repor a dock original" no menu dela. As que estiverem abertas aparecem sempre, mesmo sem estar aqui.
 # target: .exe, pasta, atalho ou URI. Opcional: icon = 'C:\Icones\outro.png'
 
 # "nimbo:ficheiros" é o explorador da Nimbo; "explorer.exe" é o do Windows.

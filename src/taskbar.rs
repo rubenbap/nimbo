@@ -13,7 +13,7 @@ use windows::Win32::UI::Shell::{
     SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, IsWindowVisible, ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE,
+    FindWindowExW, FindWindowW, IsWindowVisible, ShowWindow, SW_HIDE, SW_SHOWNOACTIVATE,
 };
 
 fn note() -> Option<PathBuf> {
@@ -22,6 +22,19 @@ fn note() -> Option<PathBuf> {
 
 pub fn window() -> Option<HWND> {
     unsafe { FindWindowW(w!("Shell_TrayWnd"), None).ok() }
+}
+
+/// As taskbars dos outros ecrãs.
+fn others() -> Vec<HWND> {
+    let (mut v, mut last) = (vec![], None);
+    while let Ok(h) = unsafe { FindWindowExW(None, last, w!("Shell_SecondaryTrayWnd"), None) } {
+        v.push(h);
+        last = Some(h);
+        if v.len() > 16 {
+            break;
+        }
+    }
+    v
 }
 
 fn message(what: u32, state: isize) -> usize {
@@ -36,7 +49,7 @@ fn message(what: u32, state: isize) -> usize {
 
 /// Esconde a taskbar. Se não conseguir tomar nota do estado, não mexe em nada.
 #[allow(dead_code)] // o guarda só repõe
-pub fn hide() -> bool {
+pub fn hide(everywhere: bool) -> bool {
     let (Some(path), Some(bar)) = (note(), window()) else { return false };
     if !path.exists() {
         let _ = path.parent().map(std::fs::create_dir_all);
@@ -48,13 +61,15 @@ pub fn hide() -> bool {
     unsafe {
         let _ = ShowWindow(bar, SW_HIDE);
     }
+    keep_hidden(everywhere);
     true
 }
 
 /// O Explorador volta a mostrá-la de vez em quando (menu Iniciar, reinícios).
 #[allow(dead_code)]
-pub fn keep_hidden() {
-    if let Some(bar) = window() {
+pub fn keep_hidden(everywhere: bool) {
+    let more = if everywhere { others() } else { vec![] };
+    for bar in window().into_iter().chain(more) {
         unsafe {
             if IsWindowVisible(bar).as_bool() {
                 let _ = ShowWindow(bar, SW_HIDE);
@@ -70,7 +85,9 @@ pub fn restore() {
     let Some(bar) = window() else { return }; // sem Explorador: fica para depois
     message(ABM_SETSTATE, text.trim().parse().unwrap_or(0));
     unsafe {
-        let _ = ShowWindow(bar, SW_SHOWNOACTIVATE);
+        for b in std::iter::once(bar).chain(others()) {
+            let _ = ShowWindow(b, SW_SHOWNOACTIVATE);
+        }
     }
     let _ = std::fs::remove_file(path);
 }

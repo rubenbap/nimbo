@@ -7,13 +7,11 @@ use crate::platform::wide_str;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use windows::core::{implement, w, Interface, Ref, Result, HSTRING, PCSTR, PCWSTR, PSTR};
-use windows::Win32::Foundation::{HGLOBAL, HWND, LPARAM, LRESULT, POINT, POINTL, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, POINTL, WPARAM};
 use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW};
 use windows::Win32::System::Com::{CoCreateInstance, IDataObject, CLSCTX_ALL};
-use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData};
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::{
-    IDropTarget, IDropTarget_Impl, RegisterDragDrop, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE,
+    IDropTarget, IDropTarget_Impl, RegisterDragDrop, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE,
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
@@ -369,45 +367,7 @@ impl Drop for Watch {
     }
 }
 
-// ---- Texto na área de transferência ----
-
-pub fn copy_text(h: HWND, s: &str) {
-    let wide: Vec<u16> = s.encode_utf16().chain([0]).collect();
-    unsafe {
-        if OpenClipboard(Some(h)).is_err() {
-            return;
-        }
-        let _ = EmptyClipboard();
-        if let Ok(m) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) {
-            let p = GlobalLock(m) as *mut u16;
-            if !p.is_null() {
-                p.copy_from_nonoverlapping(wide.as_ptr(), wide.len());
-                let _ = GlobalUnlock(m);
-                // A partir daqui a memória é do Windows.
-                let _ = SetClipboardData(CF_UNICODETEXT.0 as u32, Some(windows::Win32::Foundation::HANDLE(m.0)));
-            }
-        }
-        let _ = CloseClipboard();
-    }
-}
-pub fn paste_text(h: HWND) -> String {
-    unsafe {
-        if OpenClipboard(Some(h)).is_err() {
-            return String::new();
-        }
-        let mut out = String::new();
-        if let Ok(d) = GetClipboardData(CF_UNICODETEXT.0 as u32) {
-            let m = HGLOBAL(d.0);
-            let p = GlobalLock(m) as *const u16;
-            if !p.is_null() {
-                out = PCWSTR(p).to_string().unwrap_or_default();
-                let _ = GlobalUnlock(m);
-            }
-        }
-        let _ = CloseClipboard();
-        out
-    }
-}
+pub use crate::platform::{copy_text, paste_text};
 
 pub fn cursor() -> (i32, i32) {
     let mut p = POINT::default();

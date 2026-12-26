@@ -1,6 +1,7 @@
 //! Configuração da Nimbo. Lê `nimbo.toml` ao lado do executável ou, se não
 //! existir, em %APPDATA%\nimbo\nimbo.toml, que é criado no primeiro arranque.
 
+use crate::model::Pin;
 use serde::Deserialize;
 use std::path::PathBuf;
 
@@ -39,7 +40,38 @@ pub struct Config {
     pub show_trash: bool,
     /// Terra para mostrar o tempo; vazio: não mostrar, nem ir à internet.
     pub weather: String,
+    /// Noutros ecrãs: "tudo", "barra" (sem dock) ou "nada".
+    pub other_screens: String,
+    /// Pesquisa com Alt+Espaço.
+    pub search: bool,
+    /// Apps que estão em segundo plano, na barra de menus.
+    pub show_tray: bool,
+    /// Ver se há uma versão nova.
+    pub updates: bool,
     pub apps: Vec<AppEntry>,
+}
+
+/// A dock depois de arrumada à mão; manda mais do que a configuração.
+#[derive(Default, serde::Serialize, Deserialize)]
+struct Dock {
+    #[serde(default)]
+    apps: Vec<Pin>,
+}
+fn dock_file() -> Option<PathBuf> {
+    Some(dirs::config_dir()?.join("nimbo").join("dock.toml"))
+}
+pub fn saved_dock() -> Option<Vec<Pin>> {
+    toml::from_str::<Dock>(&std::fs::read_to_string(dock_file()?).ok()?).ok().map(|d| d.apps)
+}
+pub fn save_dock(apps: &[Pin]) {
+    let (Some(f), Ok(text)) = (dock_file(), toml::to_string(&Dock { apps: apps.to_vec() })) else { return };
+    let _ = f.parent().map(std::fs::create_dir_all);
+    let _ = std::fs::write(f, text);
+}
+pub fn forget_dock() {
+    if let Some(f) = dock_file() {
+        let _ = std::fs::remove_file(f);
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -71,6 +103,10 @@ impl Default for Config {
             show_airpods: true,
             show_trash: true,
             weather: "Porto".into(),
+            other_screens: "tudo".into(),
+            search: true,
+            show_tray: true,
+            updates: true,
             apps: vec![],
         }
     }
@@ -121,6 +157,15 @@ mod tests {
         let c = Config::parse(EXEMPLO).unwrap();
         assert_eq!(c.taskbar, "esconder");
         assert!(!c.apps.is_empty());
+    }
+
+    #[test]
+    fn a_dock_arrumada_volta_igual() {
+        let p = Pin { name: "É".into(), target: r"C:\A 'b'\c.lnk".into(), icon: None, exes: vec!["c.exe".into()] };
+        for apps in [vec![p.clone(), Pin { icon: Some("x.ico".into()), ..p }], vec![]] {
+            let t = toml::to_string(&Dock { apps: apps.clone() }).unwrap();
+            assert_eq!(toml::from_str::<Dock>(&t).unwrap().apps, apps);
+        }
     }
 
     #[test]

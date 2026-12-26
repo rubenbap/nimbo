@@ -7,7 +7,8 @@
 use crate::config::Config;
 use crate::dates;
 use crate::icons::IconImage;
-use crate::model::Item;
+use crate::find::Find;
+use crate::model::{Item, Tray, TRASH};
 use crate::platform::{self, Player, Song};
 use crate::pods::Pods;
 use crate::quick::{Order, State};
@@ -36,6 +37,12 @@ const MONO: &str = "nimbo:mono";
 const PAD: f32 = 8.0;
 const PANEL: f32 = 324.0;
 /// Largura do calendário e lado de cada dia.
+/// Largura da pesquisa, altura da caixa de texto e de cada resultado.
+const FIND: f32 = 620.0;
+const FIELD: f32 = 58.0;
+const HIT: f32 = 46.0;
+/// Quantas apps em segundo plano cabem na barra; as outras ficam num menu.
+const TRAY: usize = 5;
 const MONTH: f32 = 292.0;
 const DAY: f32 = 38.0;
 
@@ -47,6 +54,11 @@ pub enum Action {
     Music(PlayerKey),
     Control,
     Calendar,
+    Search,
+    /// Um resultado da pesquisa.
+    Hit(usize),
+    /// Uma app em segundo plano.
+    Tray(usize),
     /// O tempo, na barra: abre também o calendário.
     Weather,
     /// Andar estes meses no calendário; 0 volta ao de hoje.
@@ -70,6 +82,8 @@ pub enum Menu {
     /// A app que está à frente.
     Front,
     Window,
+    /// Apps em segundo plano: uma, ou as que não couberam.
+    Tray(Option<usize>),
     /// Botão direito na dock; `None` fora de um ícone.
     Dock(Option<usize>),
 }
@@ -93,6 +107,13 @@ pub enum Do {
     WindowsExplorer,
     Taskbar,
     EmptyTrash,
+    Search,
+    /// Fixar na dock (pela chave), ou deixar de fixar.
+    Pin(String, bool),
+    ResetDock,
+    /// Procurar uma versão nova, ou instalar a que se encontrou.
+    CheckUpdate,
+    Update,
     /// Passar a abrir com o Windows, ou deixar.
     Startup(bool),
     /// Pedir ao Windows que deixe o Win+E para a Nimbo.
@@ -112,6 +133,8 @@ struct Entry {
     /// Atalho do Windows que faz o mesmo.
     hint: &'static str,
     act: Do,
+    /// Imagem, em vez do símbolo.
+    picture: Option<String>,
 }
 impl Row {
     fn height(&self) -> f32 {
@@ -169,6 +192,17 @@ enum Dot {
     Wants,
 }
 
+/// Um ícone da dock preso ao rato.
+struct Drag {
+    key: String,
+    from: (f32, f32),
+    /// Já se afastou o bastante para não ser um clique.
+    moving: bool,
+    to: usize,
+    /// Fora da dock: largar aqui tira-o.
+    out: bool,
+}
+
 pub struct Bar {
     gfx: Rc<Gfx>,
     pub root: ContainerVisual,
@@ -198,6 +232,18 @@ pub struct Bar {
     dock_carrier: Carrier,
     panel: Sheet,
     pods: Sheet,
+    /// Noutro ecrã pode só haver a barra de menus.
+    has_dock: bool,
+    drag: Option<Drag>,
+    search_spots: Vec<(Rect, usize)>,
+    search: Sheet,
+    tray: Vec<Tray>,
+    /// Atalho da pesquisa, se houver algum livre.
+    pub search_hint: &'static str,
+    /// A dock foi arrumada à mão.
+    pub arranged: bool,
+    /// Versão nova à espera.
+    pub news: Option<String>,
     /// O calendário e o mês que mostra.
     month: Sheet,
     month_at: (i32, u32),
@@ -256,7 +302,7 @@ fn glassy(mut p: Palette, strength: f32, body: f32) -> Palette {
 }
 
 impl Bar {
-    pub fn new(gfx: Rc<Gfx>, cfg: Config, (w, h): (f32, f32), k: f32) -> Result<Bar> {
+    pub fn new(gfx: Rc<Gfx>, cfg: Config, (w, h): (f32, f32), k: f32, has_dock: bool) -> Result<Bar> {
         let dark = match cfg.theme.as_str() {
             "claro" => false,
             "auto" => platform::windows_is_dark(),
@@ -302,6 +348,8 @@ impl Bar {
         let dock = sheet((0.0, 1.0), &colors)?;
         let (label, panel, pods) = (sheet((0.5, 1.0), &solid)?, sheet((1.0, 0.0), &solid)?, sheet((1.0, 0.0), &solid)?);
         let month = sheet((1.0, 0.0), &solid)?;
+        // Lê-se por cima de qualquer coisa: é o vidro mais encorpado.
+        let search = sheet((0.5, 0.0), &glassy(colors, cfg.glass, 0.42))?;
         let shelf = c.CreateContainerVisual()?;
         let dock_carrier = Carrier::new(&gfx, &dock.glass)?;
         // Fora do vidro, para continuarem à vista quando ele está desligado.
@@ -311,7 +359,7 @@ impl Bar {
         let lights = gfx.layer()?;
         lights.visual.SetIsVisible(false)?;
         kids.InsertAtTop(&lights.visual)?;
-        for v in [&dock_carrier.visual, &top.glass.root, &label.glass.root, &pods.glass.root, &panel.glass.root, &month.glass.root, &menu.glass.root] {
+        for v in [&dock_carrier.visual, &top.glass.root, &label.glass.root, &pods.glass.root, &panel.glass.root, &month.glass.root, &menu.glass.root, &search.glass.root] {
             kids.InsertAtTop(v)?;
         }
         dock_carrier.stow()?;
@@ -341,6 +389,14 @@ impl Bar {
             panel,
             pods,
             month,
+            has_dock,
+            drag: None,
+            search_spots: vec![],
+            search,
+            tray: vec![],
+            search_hint: "",
+            arranged: false,
+            news: None,
             month_at: (2000, 1),
             weather: None,
             rolled: false,
@@ -427,10 +483,12 @@ impl Bar {
             self.top.glass.pin(&self.top.holder, t.w, t.h)?;
             self.top.glass.move_to(Shape { rect: t, radius: 0.5 }, None)?;
             self.top.glass.pop_in((t.cx(), 0.0), m.content_in())?;
-            if self.cfg.dock_background {
+            if self.cfg.dock_background && self.has_dock {
                 self.dock.glass.show()?;
             }
-            self.dock_carrier.enter(Away { x: 0.0, y: h * k * 1.6, scale: 0.9 }, m.emerge(0.5), Duration::from_millis(80), m.content_in())?;
+            if self.has_dock {
+                self.dock_carrier.enter(Away { x: 0.0, y: h * k * 1.6, scale: 0.9 }, m.emerge(0.5), Duration::from_millis(80), m.content_in())?;
+            }
         }
         self.paint_apps()?;
         self.refresh_top()?;
@@ -440,6 +498,10 @@ impl Bar {
     /// Tudo o que se pode clicar.
     fn find_spots(&mut self) -> Result<()> {
         let mut v = vec![];
+        if self.search_open() {
+            v.extend(self.search_spots.iter().map(|(r, n)| (r.offset(self.search.at.x, self.search.at.y), Action::Hit(*n))));
+            v.push((self.search.at, Action::Nothing));
+        }
         if self.menu_open.is_some() {
             let m = self.menu.at;
             v.extend(self.menu_places().into_iter().filter_map(|(r, i)| match &self.menu_rows[i] {
@@ -461,8 +523,10 @@ impl Bar {
         let (a, cell) = (self.dock.at, self.cell());
         // Até ao fundo do ecrã: atirar o rato para baixo também acerta.
         let tall = self.floor - a.y;
-        v.push((rect(a.x, a.y, PAD + cell, tall), Action::Start));
-        for n in 0..self.items.len() {
+        if self.has_dock {
+            v.push((rect(a.x, a.y, PAD + cell, tall), Action::Start));
+        }
+        for n in 0..if self.has_dock { self.items.len() } else { 0 } {
             v.push((rect(a.x + self.icon_x(n + 1), a.y, cell, tall), Action::App(n)));
         }
         if let Some((_, r, _)) = self.lights_on {
@@ -488,7 +552,10 @@ impl Bar {
         }
         let more = if self.wide { self.spread(self.reach()) } else { 0.0 };
         let d = self.dock.at;
-        let mut v = vec![self.top.at.scale(self.k), rect(d.x - more, d.y, d.w + more * 2.0, self.floor - d.y).scale(self.k)];
+        let mut v = vec![self.top.at.scale(self.k)];
+        if self.has_dock {
+            v.push(rect(d.x - more, d.y, d.w + more * 2.0, self.floor - d.y).scale(self.k));
+        }
         v.extend(self.lights_on.map(|l| l.1.scale(self.k)));
         v
     }
@@ -513,6 +580,10 @@ impl Bar {
         self.front().map_or("Ficheiros".into(), |i| i.name.chars().take(32).collect())
     }
 
+    /// Num ecrã estreito tapavam os menus da esquerda: vão todas para o menu.
+    fn tray_shown(&self) -> usize {
+        if self.size.0 < 1400.0 { 0 } else { TRAY }
+    }
     fn top_parts(&self) -> Vec<Part> {
         let sh = &self.gfx.shared;
         let wide = |t: &str, s, w| sh.measure(t, s, w, None).0.ceil();
@@ -542,12 +613,22 @@ impl Bar {
             put(wide(&t, 13.0, 500) + 16.0, Action::Weather, Look::Text(t, 500));
         }
         put(34.0, Action::Control, Look::Glyph('\u{E9E9}'));
+        if self.cfg.search {
+            put(32.0, Action::Search, Look::Glyph('\u{E721}'));
+        }
         put(32.0, Action::Order(Order::Mute), Look::Glyph(self.volume_glyph()));
         let net = if self.quick.wifi == Some(true) { '\u{E701}' } else { '\u{E839}' };
         put(32.0, Action::Open("ms-settings:network"), Look::Glyph(net));
         if let Some((l, plugged)) = platform::battery() {
             let col = if plugged { self.colors.good } else if l < 0.2 { self.colors.bad } else { self.colors.accent };
             put(62.0, Action::Open("ms-settings:batterysaver"), Look::Ring('\u{E945}', l, col));
+        }
+        let shown = self.tray_shown();
+        if self.tray.len() > shown {
+            put(26.0, Action::Menu(Menu::Tray(None)), Look::Glyph('\u{E70D}'));
+        }
+        for (n, t) in self.tray.iter().take(shown).enumerate().rev() {
+            put(28.0, Action::Tray(n), Look::Picture(t.key.clone()));
         }
         if self.cfg.show_system {
             let hot = |v: f32| if v > 0.9 { self.colors.bad } else { self.colors.accent };
@@ -568,6 +649,7 @@ impl Bar {
         let (p, k, open) = (self.colors, self.k, self.menu_open);
         let parts = self.top_parts();
         let logo = self.pictures.get(MONO).cloned();
+        let news = self.news.is_some();
         self.top.layer.paint(self.size.0, TOP, k, |d| {
             for part in &parts {
                 let r = part.at;
@@ -583,9 +665,16 @@ impl Bar {
                         if let Some(b) = &logo {
                             d.image_fit(b, r.center(16.0, 16.0), 1.0);
                         }
+                        if news {
+                            d.circle(r.cx() + 9.0, r.cy() - 6.0, 3.0, p.accent);
+                        }
                     }
                     Look::Text(t, weight) => d.text(t, r, text(13.0, *weight, Align::Center, p.text)),
                     Look::Glyph(g) => d.icon(*g, r, 14.0, p.text),
+                    Look::Picture(key) => match self.pictures.get(key) {
+                        Some(b) => d.image_fit(b, r.center(17.0, 17.0), 1.0),
+                        None => d.icon('\u{E71D}', r, 13.0, p.dim),
+                    },
                     // Os medidores têm a camada deles.
                     Look::Ring(..) if part.act == Action::Load => {}
                     Look::Ring(g, v, col) => gauge(d, r, *g, *v, *col, &p),
@@ -681,12 +770,13 @@ impl Bar {
     // ---- Menus ----
 
     pub fn anything_open(&self) -> bool {
-        self.panel_open() || self.month_open() || self.menu_open.is_some()
+        self.panel_open() || self.month_open() || self.search_open() || self.menu_open.is_some()
     }
     pub fn close_all(&mut self) -> Result<()> {
         self.close_menu()?;
         self.open_panel(false)?;
         self.open_month(false)?;
+        self.close_search()?;
         self.refresh_top()
     }
     fn close_menu(&mut self) -> Result<()> {
@@ -698,7 +788,7 @@ impl Bar {
     }
 
     fn rows(&self, m: Menu) -> Vec<Row> {
-        let key = |glyph: char, text: &str, hint: &'static str, act: Do| Row::Item(Entry { glyph, text: text.into(), hint, act });
+        let key = |glyph: char, text: &str, hint: &'static str, act: Do| Row::Item(Entry { glyph, text: text.into(), hint, act, picture: None });
         let item = |glyph: char, text: &str, act: Do| key(glyph, text, "", act);
         let open = |target: &str| Do::Launch(target.into());
         let mine = || {
@@ -709,6 +799,10 @@ impl Bar {
                 item(if starts { '\u{E73E}' } else { '\u{E7E8}' }, "Abrir com o Windows", Do::Startup(!starts)),
                 item(if self.win_e { '\u{E73E}' } else { '\u{E92E}' }, "Win+E direto", Do::WinE(!self.win_e)),
                 item('\u{E90E}', bar, Do::Taskbar),
+                match &self.news {
+                    Some(v) => item('\u{E896}', &format!("Atualizar para a {v}"), Do::Update),
+                    None => item('\u{E895}', "Procurar atualizações…", Do::CheckUpdate),
+                },
                 item('\u{E72C}', "Reiniciar a Nimbo", Do::Restart),
                 item('\u{E711}', "Sair da Nimbo", Do::Quit),
             ]
@@ -742,8 +836,13 @@ impl Bar {
                     v.push(item('\u{E7B3}', "Mostrar todas", Do::Unhide(all)));
                 }
             }
+            v.push(Row::Line);
+            v.push(if i.pinned {
+                item('\u{E77A}', "Tirar da dock", Do::Pin(i.key.clone(), false))
+            } else {
+                item('\u{E718}', "Manter na dock", Do::Pin(i.key.clone(), true))
+            });
             if i.target.contains(":\\") && !i.target.to_lowercase().ends_with(".lnk") {
-                v.push(Row::Line);
                 v.push(item('\u{E838}', "Mostrar na pasta", Do::Reveal(i.target.clone())));
             }
             if !i.wins.is_empty() {
@@ -765,6 +864,7 @@ impl Bar {
                 let mut v = vec![
                     Row::Head(MONO.into(), "Nimbo".into(), format!("Versão {}", env!("CARGO_PKG_VERSION"))),
                     Row::Line,
+                    key('\u{E721}', "Pesquisar…", self.search_hint, Do::Search),
                     item('\u{E946}', "Acerca deste PC", open("ms-settings:about")),
                     key('\u{E713}', "Definições do sistema…", "Win+I", open("ms-settings:")),
                     item('\u{EC50}', "Explorador do Windows", Do::WindowsExplorer),
@@ -796,10 +896,29 @@ impl Bar {
                 Row::Line,
                 key('\u{E711}', "Fechar janela", "Alt+F4", Do::Close(vec![self.active])),
             ],
+            Menu::Tray(Some(n)) => match self.tray.get(n) {
+                Some(t) => vec![
+                    Row::Head(t.key.clone(), t.name.chars().take(28).collect(), "Em segundo plano".into()),
+                    Row::Line,
+                    item('\u{E8A7}', "Abrir", open(&t.target)),
+                    item('\u{E838}', "Mostrar na pasta", Do::Reveal(t.target.clone())),
+                    item('\u{E9D9}', "Gestor de Tarefas", open("taskmgr.exe")),
+                ],
+                None => vec![],
+            },
+            Menu::Tray(None) => (self.tray.iter().skip(self.tray_shown()))
+                .map(|t| Row::Item(Entry { glyph: '\u{E71D}', text: t.name.chars().take(38).collect(), hint: "", act: open(&t.target), picture: Some(t.key.clone()) }))
+                .collect(),
             Menu::Dock(n) => match n.and_then(|n| self.items.get(n)) {
                 Some(i) if i.key == crate::model::TRASH => of_trash(i),
                 Some(i) => of_app(i),
-                None => mine(),
+                None => {
+                    let mut v = mine();
+                    if self.arranged {
+                        v.insert(0, item('\u{E777}', "Repor a dock original", Do::ResetDock));
+                    }
+                    v
+                }
             },
         }
     }
@@ -825,6 +944,7 @@ impl Bar {
         }
         self.open_panel(false)?;
         self.open_month(false)?;
+        self.close_search()?;
         self.hide_pods()?;
         self.show_label(None)?;
         let was = self.menu_open.replace((m, x)).is_some();
@@ -883,7 +1003,10 @@ impl Bar {
                             d.fill(*r, 8.0, lit);
                         }
                         let (main, soft) = if on { (Color::WHITE, Color::WHITE.alpha(0.85)) } else { (p.text, p.dim) };
-                        d.icon(e.glyph, rect(r.x + 6.0, r.y, 22.0, r.h), 13.0, soft);
+                        match e.picture.as_ref().and_then(|k| self.pictures.get(k)) {
+                            Some(b) => d.image_fit(b, rect(r.x + 8.0, r.y + 5.0, 18.0, 18.0), 1.0),
+                            None => d.icon(e.glyph, rect(r.x + 6.0, r.y, 22.0, r.h), 13.0, soft),
+                        }
                         d.text(&e.text, rect(r.x + 34.0, r.y, r.w - 44.0, r.h), text(13.0, 400, Align::Left, main));
                         d.text(e.hint, rect(r.x + 34.0, r.y, r.w - 46.0, r.h), text(11.5, 400, Align::Right, soft));
                     }
@@ -909,8 +1032,9 @@ impl Bar {
             } else {
                 Dot::Open
             };
-            all.push((i.key.clone(), i.name.clone(), self.icon_x(n + 1), dot));
+            all.push((i.key.clone(), i.name.clone(), self.icon_x(self.slot(n) + 1), dot));
         }
+        let held = self.drag.as_ref().filter(|d| d.moving).map(|d| d.key.clone());
         let shelf = self.shelf.Children()?;
         let gone: Vec<String> = self.icons.keys().filter(|x| !all.iter().any(|y| y.0 == **x)).cloned().collect();
         for g in gone {
@@ -929,7 +1053,9 @@ impl Bar {
                 self.icons.insert(key.clone(), i);
             }
             let Some(i) = self.icons.get_mut(&key) else { continue };
-            glide(&i.outer, (x * k).round(), (top * k).round(), m.follow().filter(|_| !fresh))?;
+            if held.as_ref() != Some(&key) {
+                glide(&i.outer, (x * k).round(), (top * k).round(), m.follow().filter(|_| !fresh))?;
+            }
             if i.dot_state != Some(dot) {
                 i.dot_state = Some(dot);
                 i.dot.paint(cell, 5.0, k, |d| {
@@ -947,6 +1073,69 @@ impl Bar {
             }
         }
         Ok(())
+    }
+
+    // ---- Arrumar a dock ----
+
+    /// Onde fica o ícone `n` enquanto outro anda no ar.
+    fn slot(&self, n: usize) -> usize {
+        let Some(d) = self.drag.as_ref().filter(|d| d.moving) else { return n };
+        let Some(from) = self.items.iter().position(|i| i.key == d.key) else { return n };
+        if n == from {
+            return d.to;
+        }
+        let n = if n > from { n - 1 } else { n };
+        n + (!d.out && n >= d.to) as usize
+    }
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+    /// Devolve se tratou do movimento: enquanto se arrasta, não há mais nada.
+    fn drag_to(&mut self, x: f32, y: f32) -> Result<bool> {
+        let Some(mut g) = self.drag.take() else { return Ok(false) };
+        if !g.moving && (x - g.from.0).hypot(y - g.from.1) < 7.0 {
+            self.drag = Some(g);
+            return Ok(false);
+        }
+        let first = !std::mem::replace(&mut g.moving, true);
+        let d = self.dock.at;
+        let last = self.items.iter().filter(|i| i.key != TRASH).count().saturating_sub(1);
+        let to = (((x - d.x - PAD) / self.cell()).floor().max(1.0) as usize - 1).min(last);
+        let out = y < d.y - 40.0;
+        let changed = first || (to, out) != (g.to, g.out);
+        (g.to, g.out) = (to, out);
+        let (cell, art, k) = (self.cell(), self.art(), self.k);
+        if let Some(i) = self.icons.get(&g.key) {
+            if first {
+                // Por cima dos outros.
+                let kids = self.shelf.Children()?;
+                kids.Remove(&i.outer)?;
+                kids.InsertAtTop(&i.outer)?;
+            }
+            if changed {
+                i.outer.SetOpacity(if out { 0.55 } else { 1.0 })?;
+            }
+            glide(&i.outer, ((x - d.x - cell / 2.0) * k).round(), ((y - d.y - art / 2.0) * k).round(), None)?;
+        }
+        self.drag = Some(g);
+        if first {
+            self.pressed = None;
+            self.show_label(None)?;
+            self.widen(None)?;
+        }
+        if changed {
+            self.paint_apps()?;
+        }
+        Ok(true)
+    }
+    /// Largou: a app e o sítio novo, ou `None` se foi para fora.
+    pub fn drop_icon(&mut self) -> Result<Option<(String, Option<usize>)>> {
+        let Some(g) = self.drag.take().filter(|g| g.moving) else { return Ok(None) };
+        if let Some(i) = self.icons.get(&g.key) {
+            i.outer.SetOpacity(1.0)?;
+        }
+        self.paint_apps()?;
+        Ok(Some((g.key, (!g.out).then_some(g.to))))
     }
 
     fn new_icon(&self, key: &str, name: &str) -> Result<Icon> {
@@ -1019,6 +1208,7 @@ impl Bar {
         let time = self.motion.popover();
         if on {
             self.close_menu()?;
+            self.close_search()?;
             self.open_month(false)?;
             self.hide_pods()?;
             self.paint_panel_at(None)?;
@@ -1213,6 +1403,77 @@ impl Bar {
         Ok(())
     }
 
+    // ---- Pesquisa ----
+
+    pub fn search_open(&self) -> bool {
+        self.search.glass.visible()
+    }
+    fn close_search(&mut self) -> Result<()> {
+        if self.search_open() {
+            self.search.glass.pop_out(self.motion.content_out())?;
+            self.search_spots.clear();
+            // Os ícones só serviam para os resultados.
+            self.pictures.retain(|k, _| !k.starts_with("s:"));
+        }
+        Ok(())
+    }
+    pub fn show_search(&mut self, f: &Find) -> Result<()> {
+        let fresh = !self.search_open();
+        let (p, k) = (self.colors, self.k);
+        let h = FIELD + if f.hits.is_empty() { 0.0 } else { 9.0 + HIT * f.hits.len() as f32 + 6.0 };
+        let w = FIND.min(self.size.0 - 24.0);
+        // O topo não se mexe: a caixa só cresce para baixo.
+        self.search.at = rect(((self.size.0 - w) / 2.0).round(), (self.size.1 * 0.2).round(), w, h);
+        self.search_spots = (0..f.hits.len()).map(|n| (rect(6.0, FIELD + 9.0 + HIT * n as f32, w - 12.0, HIT), n)).collect();
+        let r = self.px(self.search.at);
+        self.search.glass.pin(&self.search.holder, r.w, r.h)?;
+        self.search.glass.move_to(Shape { rect: r, radius: 20.0 * k }, self.motion.panel().filter(|_| !fresh))?;
+        let mut lit = p.accent;
+        while lit.contrast(Color::WHITE) < 4.5 {
+            lit = lit.mix(Color::BLACK, 0.06);
+        }
+        self.search.layer.paint(w, h, k, |d| {
+            d.icon('\u{E721}', rect(12.0, 0.0, 40.0, FIELD), 19.0, p.dim);
+            let inner = rect(58.0, 0.0, w - 80.0, FIELD);
+            let size = 21.0;
+            let long = |n: usize| d.shared().measure(&f.field.part(0, n), size, 400, None).0;
+            let skip = (long(f.field.caret) - inner.w + 6.0).max(0.0);
+            let (a, b) = f.field.range();
+            let (xa, xb, xc) = (inner.x - skip + long(a), inner.x - skip + long(b), inner.x - skip + long(f.field.caret));
+            d.clip(inner);
+            if f.field.is_empty() {
+                d.text("Apps, ficheiros, definições ou contas", inner.offset(4.0, 0.0), text(size, 400, Align::Left, p.dim.alpha(0.6)));
+            }
+            if a != b {
+                d.fill(rect(xa, inner.cy() - 14.0, xb - xa, 28.0), 4.0, p.accent.alpha(0.45));
+            }
+            d.text(&f.field.text(), rect(inner.x - skip, 0.0, 20000.0, FIELD), text(size, 400, Align::Left, p.text));
+            d.fill(rect(xc, inner.cy() - 13.0, 2.0, 26.0), 1.0, p.accent);
+            d.unclip();
+            if !f.hits.is_empty() {
+                d.fill(rect(14.0, FIELD, w - 28.0, 1.0), 0.0, p.text.alpha(0.13));
+            }
+            for ((r, n), hit) in self.search_spots.iter().zip(&f.hits) {
+                let on = *n == f.pick;
+                if on {
+                    d.fill(*r, 12.0, lit);
+                }
+                let (main, soft) = if on { (Color::WHITE, Color::WHITE.alpha(0.8)) } else { (p.text, p.dim) };
+                match self.pictures.get(&hit.icon.0) {
+                    Some(b) => d.image_fit(b, rect(r.x + 12.0, r.y + 8.0, 30.0, 30.0), 1.0),
+                    None => d.icon(hit.glyph, rect(r.x + 12.0, r.y, 30.0, r.h), 18.0, soft),
+                }
+                let t = rect(r.x + 54.0, r.y + 5.0, r.w - 70.0, 20.0);
+                d.text(&hit.name, t, text(14.5, 500, Align::Left, main));
+                d.text(&hit.note, rect(t.x, r.y + 25.0, t.w, 15.0), text(11.0, 400, Align::Left, soft));
+            }
+        })?;
+        if fresh {
+            self.search.glass.pop_in((r.cx(), r.y), self.motion.popover())?;
+        }
+        self.find_spots()
+    }
+
     // ---- Calendário ----
 
     pub fn month_open(&self) -> bool {
@@ -1225,6 +1486,7 @@ impl Bar {
         let time = self.motion.popover();
         if on {
             self.close_menu()?;
+            self.close_search()?;
             self.open_panel(false)?;
             self.hide_pods()?;
             let (y, m, _) = platform::today();
@@ -1326,13 +1588,29 @@ impl Bar {
     pub fn item(&self, n: usize) -> Option<&Item> {
         self.items.get(n)
     }
-    pub fn set_picture(&mut self, key: &str, img: IconImage) -> Result<()> {
-        let b = Bitmap::new(img.width as u32, img.height as u32, img.bgra);
+    pub fn picture(img: IconImage) -> Rc<Bitmap> {
+        Bitmap::new(img.width as u32, img.height as u32, img.bgra)
+    }
+    pub fn set_tray(&mut self, t: Vec<Tray>) -> Result<()> {
+        self.tray = t;
+        self.refresh_top()
+    }
+    pub fn tray(&self, n: usize) -> Option<&Tray> {
+        self.tray.get(n)
+    }
+    pub fn set_news(&mut self, v: String) -> Result<()> {
+        self.news = Some(v);
+        self.paint_top()
+    }
+    pub fn set_picture(&mut self, key: &str, b: Rc<Bitmap>) -> Result<()> {
         if let Some(i) = self.icons.get(key) {
             self.paint_icon(i, Some(&b), "")?;
             fade(&i.art.visual, Some(0.0), 1.0, self.motion.content_in(), Duration::ZERO)?;
         }
         self.pictures.insert(key.into(), b);
+        if key.starts_with("t:") {
+            self.paint_top()?;
+        }
         Ok(())
     }
     pub fn set_active(&mut self, h: isize) -> Result<()> {
@@ -1420,6 +1698,12 @@ impl Bar {
     }
 
     pub fn hover(&mut self, x: f32, y: f32) -> Result<bool> {
+        if self.drag.is_some() {
+            let was = self.wide;
+            if self.drag_to(x / self.k, y / self.k)? {
+                return Ok(was != self.wide);
+            }
+        }
         if let Some((s, r)) = self.sliding {
             self.slide(s, r, x);
             self.paint_panel()?;
@@ -1447,7 +1731,7 @@ impl Bar {
         }
         let d = self.dock.at;
         let more = if self.wide { self.spread(self.reach()) } else { 0.0 };
-        let on = ly >= d.y && lx >= d.x - more && lx < d.right() + more && !self.anything_open();
+        let on = self.has_dock && ly >= d.y && lx >= d.x - more && lx < d.right() + more && !self.anything_open();
         // Nas pontas, a dock não foge mais do que o último ícone.
         let shape = self.widen(on.then(|| lx.clamp(d.x + PAD, d.right() - PAD)))?;
         let spot = self.spot(x, y);
@@ -1497,6 +1781,9 @@ impl Bar {
         }
         self.pressed = None;
         self.show_label(None)?;
+        if self.drag.is_some() {
+            return Ok(false);
+        }
         self.widen(None)
     }
 
@@ -1519,6 +1806,9 @@ impl Bar {
             (Action::Music(PlayerKey::Toggle), _) => "Reproduzir",
             (Action::Music(PlayerKey::Next), _) => "Seguinte",
             (Action::Order(Order::Mute), _) if self.rolled => return Some(format!("Som {:.0}%", self.quick.volume * 100.0)),
+            (Action::Search, _) => "Pesquisar",
+            (Action::Menu(Menu::Tray(_)), _) => "Mais apps",
+            (Action::Tray(n), _) => return self.tray.get(*n).map(|t| t.name.chars().take(32).collect()),
             (Action::Weather, _) => self.weather.as_ref()?.words,
             (Action::Order(Order::Mute), _) if self.quick.muted => "Repor som",
             (Action::Order(Order::Mute), _) => "Silenciar",
@@ -1586,6 +1876,10 @@ impl Bar {
             self.slide(s, r, x);
             return self.paint_panel();
         }
+        if let Action::App(n) = act {
+            // A reciclagem fica sempre no fim.
+            self.drag = self.items.get(n).filter(|i| i.key != TRASH).map(|i| Drag { key: i.key.clone(), from: (x / self.k, y / self.k), moving: false, to: n, out: false });
+        }
         let time = self.motion.bloom();
         // A dock salta e os menus realçam: só o painel precisa de brilho.
         if !time.is_zero() && self.panel_open() && r.y > TOP && act != Action::Nothing {
@@ -1610,7 +1904,7 @@ impl Bar {
         if self.pods_news.as_ref().is_some_and(|p| now >= p.1) {
             self.hide_pods()?;
         }
-        for s in [&self.label, &self.panel, &self.pods, &self.month, &self.menu] {
+        for s in [&self.label, &self.panel, &self.pods, &self.month, &self.menu, &self.search] {
             s.glass.tick(now)?;
         }
         Ok(())
@@ -1668,4 +1962,5 @@ enum Look {
     Glyph(char),
     Ring(char, f32, Color),
     Song(String),
+    Picture(String),
 }

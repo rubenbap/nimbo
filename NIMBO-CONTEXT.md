@@ -21,7 +21,7 @@ cima. Em ecrã inteiro (jogos) sai da frente e deixa de trabalhar.
 **Licenças:** `crates/motion`, `shapes` e `compose` vêm do Smooth sob MIT. O
 resto do Smooth é GPL-3.0: **não copiar** nada de `core`, `platform` ou `shell`.
 
-## 2. Estado atual (v0.4, 26/12/2026)
+## 2. Estado atual (v0.5, 26/12/2026)
 
 A v0.1 usava egui: ficava atrás da taskbar e o vidro saía cinzento. A v0.2 foi
 reescrita sobre o compositor do Windows (Windows.UI.Composition).
@@ -52,6 +52,19 @@ reescrita sobre o compositor do Windows (Windows.UI.Composition).
   `imageres.dll`); tempo do Open-Meteo (`weather`, "Porto" por omissão, "" desliga);
   o explorador, aberto pela dock sem outra janela, repõe as abas
   (`%LOCALAPPDATA%\nimbo\abas.txt`). Pelo Win+E não: o Windows pede uma pasta certa.
+- **v0.5, por confirmar no PC do Ruben**:
+  - *Pesquisa* (Alt+Espaço; se ocupado, Ctrl+Alt+Espaço; lupa na barra). O teclado
+    vai para `App::keys`, uma janela de um píxel; desenha-se em `Bar::show_search`.
+    Apps de `shell:AppsFolder`, ficheiros lidos na hora das pastas pessoais (sem
+    índice, 4 s no máximo). Em jogo o atalho desliga-se.
+  - *Arrastar na dock*: reordena, fixa e, para cima, tira. Fica em
+    `%APPDATA%\nimbo\dock.toml`, que passa a mandar mais do que `apps`.
+  - *Segundo plano*: o Windows não deixa ler a área de notificação sem injeção.
+    Cruza-se `HKCU\Control Panel\NotifyIconSettings` com os nomes dos processos,
+    de 15 em 15 s. O menu próprio de cada app não está acessível.
+  - *Vários ecrãs*: `App::screens`, um `Bar` e duas janelas por ecrã; `other_screens`.
+  - *Atualizações*: `src/update.rs` lê a última release de `update::REPO`. Publicar:
+    três .exe soltos numa release `vX.Y.Z` (o GitHub calcula o SHA-256).
 - **Botões do Mac nas janelas** (`mac_buttons`, desligados por omissão: o Ruben
   preferiu os do Windows, porque no Discord ficavam mal): desenhados por cima dos do
   Windows na janela da frente (`App::track`), com a cor lida da barra de título.
@@ -66,10 +79,9 @@ reescrita sobre o compositor do Windows (Windows.UI.Composition).
 ### Por fazer
 1. Explorador: vista em colunas, pré-visualização com a barra de espaço, editar
    os favoritos.
-2. Ícones da área de notificação; vários ecrãs (só há barra no principal).
 3. Pré-visualização de janelas (`compose/thumbs.rs` já o permite).
 4. Logótipos dos sites do Firefox.
-5. Pesquisa ao estilo do Spotlight; arrastar ícones na dock; atualizações.
+5. Largar ficheiros sobre as apps da dock.
 
 ## 3. Estrutura
 
@@ -82,6 +94,8 @@ src/platform.rs  -> perguntas ao Windows: janelas, ícones, música, carga
 src/quick.rs     -> rede, Bluetooth, som, brilho, deteção dos AirPods
 src/dates.rs     -> contas do calendário (com testes)
 src/weather.rs   -> o tempo, do Open-Meteo
+src/find.rs      -> a pesquisa: pontuação, contas, pastas (com testes)
+src/update.rs    -> atualizações pelo GitHub (com testes)
 src/pods.rs      -> decifrar a bateria dos AirPods (com testes)
 src/taskbar.rs   -> esconder e repor a taskbar (usado também pelo guarda)
 src/startup.rs   -> instalar, atalho, abrir com o Windows

@@ -13,7 +13,7 @@ pub struct Win {
     pub app_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Pin {
     pub name: String,
     pub target: String,
@@ -29,6 +29,8 @@ pub struct Item {
     pub target: String,
     pub icon: Option<String>,
     pub wins: Vec<isize>,
+    /// Fica na dock mesmo fechada.
+    pub pinned: bool,
 }
 
 /// "C:\X\Firefox.exe" -> "firefox.exe"
@@ -114,7 +116,7 @@ pub fn unique(pins: Vec<Pin>) -> Vec<Pin> {
 }
 
 pub fn trash() -> Item {
-    Item { key: TRASH.into(), name: "Reciclagem".into(), target: TRASH.into(), icon: None, wins: vec![] }
+    Item { key: TRASH.into(), name: "Reciclagem".into(), target: TRASH.into(), icon: None, wins: vec![], pinned: true }
 }
 
 pub fn items(pins: &[Pin], wins: &[Win]) -> Vec<Item> {
@@ -126,6 +128,7 @@ pub fn items(pins: &[Pin], wins: &[Win]) -> Vec<Item> {
             target: p.target.clone(),
             icon: p.icon.clone(),
             wins: vec![],
+            pinned: true,
         })
         .collect();
     for w in wins {
@@ -153,9 +156,38 @@ pub fn items(pins: &[Pin], wins: &[Win]) -> Vec<Item> {
         } else {
             capital(stem)
         };
-        out.push(Item { key, name, target, icon: None, wins: vec![w.hwnd] });
+        out.push(Item { key, name, target, icon: None, wins: vec![w.hwnd], pinned: false });
     }
     out
+}
+
+/// As fixas depois de pôr a app `key` na posição `to`, ou de a tirar (`None`).
+/// Arrastar uma que só está aberta passa a fixá-la.
+pub fn rearrange(pins: &[Pin], items: &[Item], key: &str, to: Option<usize>) -> Vec<Pin> {
+    let mut out = pins.to_vec();
+    let old = out.iter().position(|p| p.target.to_lowercase() == key).map(|i| out.remove(i));
+    let new = || {
+        let i = items.iter().find(|i| i.key == key && i.key != TRASH)?;
+        Some(Pin { name: i.name.clone(), target: i.target.clone(), icon: i.icon.clone(), exes: exes_of(&i.target, "") })
+    };
+    if let (Some(to), Some(p)) = (to, old.or_else(new)) {
+        out.insert(to.min(out.len()), p);
+    }
+    out
+}
+
+/// Uma app com ícone na área de notificação, segundo o registo do Windows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tray {
+    pub key: String,
+    pub name: String,
+    pub target: String,
+}
+/// Das que alguma vez lá puseram um ícone, as que estão a correr agora. Só se
+/// comparam os nomes: não é preciso tocar nos programas.
+pub fn in_tray(paths: Vec<String>, running: &std::collections::HashSet<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    paths.into_iter().filter(|p| running.contains(&file_name(p)) && seen.insert(file_name(p))).collect()
 }
 
 fn capital(s: &str) -> String {
@@ -229,6 +261,29 @@ mod tests {
         assert_eq!(uri_scheme("https://exemplo.pt"), Some("https"));
         assert_eq!(uri_scheme(r"c:\windows\notepad.exe"), None);
         assert_eq!(uri_scheme("explorer.exe"), None);
+    }
+
+    #[test]
+    fn arrumar_a_dock() {
+        let pins = [pin("a.exe", ""), pin("b.exe", ""), pin("c.exe", "")];
+        let all = items(&pins, &[win(9, r"C:\N\Novo.exe", None)]);
+        let go = |k: &str, to| rearrange(&pins, &all, k, to).iter().map(|p| p.target.clone()).collect::<Vec<_>>();
+        assert_eq!(go("a.exe", Some(2)), ["b.exe", "c.exe", "a.exe"]);
+        assert_eq!(go("c.exe", Some(0)), ["c.exe", "a.exe", "b.exe"]);
+        assert_eq!(go("b.exe", None), ["a.exe", "c.exe"]);
+        assert_eq!(go(r"c:\n\novo.exe", Some(1)), ["a.exe", r"C:\N\Novo.exe", "b.exe", "c.exe"]);
+        assert_eq!(go(r"c:\n\novo.exe", Some(99)).last().unwrap(), r"C:\N\Novo.exe");
+        assert_eq!(go("não há", Some(1)).len(), 3);
+        // Depois de fixada, a janela continua a ser dela.
+        let fixed = rearrange(&pins, &all, r"c:\n\novo.exe", Some(0));
+        assert_eq!(items(&fixed, &[win(9, r"C:\N\Novo.exe", None)])[0].wins, [9]);
+    }
+
+    #[test]
+    fn segundo_plano_so_com_o_que_corre() {
+        let run = ["discord.exe", "steam.exe"].map(String::from).into();
+        let v = [r"C:\D\1.0\Discord.exe", r"C:\X\velho.exe", r"C:\D\1.1\Discord.exe", r"C:\S\steam.exe"].map(String::from).to_vec();
+        assert_eq!(in_tray(v, &run), [r"C:\D\1.0\Discord.exe", r"C:\S\steam.exe"]);
     }
 
     #[test]
