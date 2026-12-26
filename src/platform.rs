@@ -308,6 +308,16 @@ fn explorer_folder(h: isize) -> Folder {
     ask().unwrap_or(Folder::Unknown)
 }
 
+/// Se é uma janela do Explorador do Windows. Rápido: serve para a esconder logo.
+pub fn is_explorer(h: isize) -> bool {
+    class_of(HWND(h as _)) == "CabinetWClass"
+}
+pub fn hide(h: isize) {
+    unsafe {
+        let _ = ShowWindowAsync(HWND(h as _), SW_HIDE);
+    }
+}
+
 /// Troca uma janela do Explorador do Windows, acabada de abrir, pela nossa na
 /// mesma pasta. Sem hooks: pergunta-lhe onde está e pede-lhe para fechar.
 pub fn take_over(h: isize) {
@@ -388,6 +398,13 @@ pub fn exists(h: isize) -> bool {
 }
 fn files_exe() -> Option<std::path::PathBuf> {
     std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("nimbo-files.exe"))).filter(|p| p.exists())
+}
+
+/// Uma mensagem que não prende a barra.
+pub fn say(text: &'static str) {
+    std::thread::spawn(move || unsafe {
+        MessageBoxW(None, &HSTRING::from(text), w!("Nimbo"), MB_OK | MB_TOPMOST);
+    });
 }
 
 /// Clique num botão com janelas: traz para a frente, passa à seguinte ou minimiza.
@@ -671,14 +688,22 @@ pub fn load_icon(target: &str, custom: Option<&str>) -> Option<crate::icons::Ico
 
     if let Some(path) = custom.filter(|p| !p.is_empty()) {
         // Sem ICONONLY, para um .png mostrar a imagem e não o ícone do tipo.
-        let img = shell_image(path, SIIGBF_RESIZETOFIT).or_else(|| file_icon(path));
+        let img = shell_image(path, SIIGBF_RESIZETOFIT).or_else(|| file_icon(path, 0));
         if img.is_some() {
             return img;
         }
     }
     icon_sources(target)
         .iter()
-        .find_map(|s| shell_image(s, SIIGBF_ICONONLY).or_else(|| file_icon(s)))
+        .find_map(|s| shell_image(s, SIIGBF_ICONONLY).or_else(|| file_icon(s, 0)))
+}
+
+/// O logótipo do Windows, tirado do próprio Windows: o ícone 36 da biblioteca
+/// do sistema é o disco onde ele está instalado, com o logótipo em cima.
+pub fn windows_logo() -> Option<crate::icons::IconImage> {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    // Negativo: é o número do ícone, e não a posição na lista.
+    crate::icons::windows_mark(&file_icon(&format!(r"{root}\System32\imageres.dll"), -36)?)
 }
 
 /// Sítios onde procurar o ícone de `target`, do mais certo para o menos.
@@ -813,7 +838,7 @@ pub fn shell_image_at(
 }
 
 /// Segunda via, se o shell falhar: o ícone guardado dentro do .exe ou .ico.
-fn file_icon(path: &str) -> Option<crate::icons::IconImage> {
+fn file_icon(path: &str, index: i32) -> Option<crate::icons::IconImage> {
 
     use windows::Win32::Foundation::S_OK;
     use windows::Win32::Graphics::Gdi::DeleteObject;
@@ -823,7 +848,7 @@ fn file_icon(path: &str) -> Option<crate::icons::IconImage> {
     unsafe {
         let mut icon = HICON::default();
         // S_FALSE quer dizer "ficheiro sem ícone", por isso só serve S_OK.
-        let hr = SHDefExtractIconW(&HSTRING::from(path), 0, 0, Some(&mut icon), None, 256);
+        let hr = SHDefExtractIconW(&HSTRING::from(path), index, 0, Some(&mut icon), None, 256);
         if hr != S_OK || icon.is_invalid() {
             return None;
         }

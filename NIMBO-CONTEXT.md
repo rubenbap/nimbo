@@ -38,18 +38,20 @@ reescrita sobre o compositor do Windows (Windows.UI.Composition).
 - **Explorador** (`nimbo-files.exe`, pedido do Ruben): app à parte ao estilo do
   Finder, mas com os botões de janela do Windows à direita e a procura à
   esquerda (pedido). Barra lateral, abas, caminho clicável, procura nas subpastas, ícones e
-  lista. Com `replace_explorer`, o Win+E abre logo o nosso (`startup::win_e`,
-  registo do utilizador, reposto ao sair). Quando outra app abre uma pasta no do
-  Windows, a Nimbo esconde-o, abre o dela no mesmo sítio e fecha-o, sem hooks
-  (`platform::take_over`; diário em `%LOCALAPPDATA%\nimbo\explorador.txt`). O menu do botão direito, copiar, apagar e arrastar são os do Windows.
+  lista. Com `replace_explorer`, quando o do Windows abre uma pasta (Win+E,
+  outras apps), a Nimbo esconde-o logo (HSHELL_WINDOWCREATED), abre o dela no mesmo sítio e fecha-o, sem hooks
+  (`platform::take_over`; diário em `%LOCALAPPDATA%\nimbo\explorador.txt`).
+  Mudar o Win+E pelo registo (CLSID 52205fd8) já não resulta no Windows 11 atual.
+  "Win+E direto", no menu, liberta o atalho com `DisabledHotkeys` e usa
+  RegisterHotKey; exige nova sessão. O menu do botão direito, copiar, apagar e arrastar são os do Windows.
 - **Botões do Mac nas janelas** (`mac_buttons`, desligados por omissão: o Ruben
   preferiu os do Windows, porque no Discord ficavam mal): desenhados por cima dos do
   Windows na janela da frente (`App::track`), com a cor lida da barra de título.
   Só onde a janela confirma que os botões são os do Windows (`caption_buttons`) e
   a cor é lisa; no Discord, por exemplo, ficam os dele.
   Escondem-se enquanto ela se mexe. Exceções em `mac_buttons_skip`.
-- Falta: o Ruben quer o logótipo do Windows no botão Iniciar da dock. O ícone do
-  `winver.exe` é genérico, não serve.
+- O botão Iniciar da dock tem o logótipo do Windows, recortado em tempo real do
+  ícone 36 de `imageres.dll` (`icons::windows_mark`); se falhar, fica o N.
 - Apps fixas + fixadas na taskbar + abertas, com ícones reais e indicador.
 - Clique: abre, traz para a frente ou minimiza. Meio: nova janela. Direito: menu.
 

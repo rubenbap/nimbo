@@ -4,7 +4,7 @@
 //! recebe o rato é invisível e tem a forma da dock e da barra de menus, para que tudo o
 //! resto continue clicável por baixo.
 
-use crate::bar::{Action, Bar, Do, Menu, TOP};
+use crate::bar::{Action, Bar, Do, Menu, START, TOP};
 use crate::config::Config;
 use crate::icons::IconImage;
 use crate::model::{self, Pin};
@@ -41,6 +41,8 @@ const WM_APPBAR: u32 = WM_APP + 2;
 const WM_ORPHAN: u32 = WM_APP + 3;
 /// HSHELL_FLASH: uma janela pede atenção.
 const FLASH: u32 = 0x8006;
+/// HSHELL_WINDOWCREATED.
+const CREATED: u32 = 1;
 const SECOND: usize = 1;
 const DANCE: usize = 2;
 const LIGHTS: usize = 3;
@@ -59,6 +61,7 @@ enum Event {
     Shell(u32, isize),
     AppBar,
     TaskbarCreated,
+    WinE,
     Quit,
 }
 
@@ -82,6 +85,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_TIMER => Event::Timer(wp.0),
         WM_NEWS => Event::News,
+        WM_HOTKEY => Event::WinE,
         WM_APPBAR => Event::AppBar,
         WM_CLOSE | WM_ORPHAN => Event::Quit,
         WM_ENDSESSION if wp.0 != 0 => {
@@ -133,6 +137,8 @@ struct App {
     /// Até quando deixar abrir o do Windows, a pedido.
     spare: Option<Instant>,
     /// Moldura da janela da frente, há quantas voltas está parada e os botões dela.
+    /// O Win+E chega-nos diretamente.
+    win_e: bool,
     caption: Option<(isize, (i32, i32, i32, i32))>,
     buttons: Option<(i32, i32, i32, i32)>,
     still: u32,
@@ -236,6 +242,7 @@ pub fn run(guard: Option<u32>) -> Result<End> {
             pods,
             explorers: HashMap::new(),
             spare: None,
+            win_e: false,
             caption: None,
             buttons: None,
             still: 0,
@@ -247,6 +254,8 @@ pub fn run(guard: Option<u32>) -> Result<End> {
             cfg,
         };
         app.load.read();
+        // O botão Iniciar leva o logótipo do Windows; se não o encontrar, fica o N.
+        let _ = app.jobs.send(IconJob { key: START.into(), target: String::new(), icon: None });
         // As que já estavam abertas ficam como estão.
         app.explorers = app.windows.list().iter().filter(|w| is_explorer(w)).map(|w| (w.hwnd, Instant::now())).collect();
         app.refresh()?;
@@ -268,8 +277,15 @@ pub fn run(guard: Option<u32>) -> Result<End> {
         if let Some(pid) = guard {
             watch(pid, back);
         }
-        // Só com o guarda, que repõe isto se a barra morrer.
-        crate::startup::win_e(guard.is_some() && app.cfg.replace_explorer);
+        // Uma versão anterior mudava o Win+E no registo, e o Windows 11 já não liga.
+        crate::startup::forget_win_e();
+        // Só resulta se o Windows não o tiver para si: ver "Win+E direto" no menu.
+        if app.cfg.replace_explorer {
+            use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, MOD_NOREPEAT, MOD_WIN, VK_E};
+            app.win_e = RegisterHotKey(Some(input), 1, MOD_WIN | MOD_NOREPEAT, VK_E.0 as u32).is_ok();
+            app.bar.win_e = crate::startup::win_e_free();
+            platform::note(if app.win_e { "Win+E é nosso" } else { "Win+E é do Windows" });
+        }
         let _ = RegisterShellHookWindow(input);
         SetTimer(Some(input), SECOND, 1000, None);
         if app.cfg.mac_buttons {
@@ -307,7 +323,8 @@ fn icon_thread(back: isize) -> (Sender<IconJob>, Receiver<(String, IconImage)>) 
     std::thread::spawn(move || {
         let _com = platform::init_com();
         for j in todo {
-            if let Some(img) = platform::load_icon(&j.target, j.icon.as_deref()) {
+            let img = if j.key == START { platform::windows_logo() } else { platform::load_icon(&j.target, j.icon.as_deref()) };
+            if let Some(img) = img {
                 if done.send((j.key, img)).is_err() {
                     return;
                 }
@@ -465,6 +482,11 @@ impl App {
                 }
             }
             Event::Shell(what, h) => {
+                // Uma janela do Explorador acabou de nascer: esconde-se já, antes
+                // de fazer a volta às outras janelas.
+                if what == CREATED && self.cfg.replace_explorer && platform::is_explorer(h) {
+                    self.replace(h, true);
+                }
                 if what == FLASH {
                     self.bar.set_wants(h)?;
                 }
@@ -485,6 +507,7 @@ impl App {
                 self.bottom = -1;
                 self.place()?;
             }
+            Event::WinE => launch(model::FILES.into()),
             Event::Quit => return Ok(Some(End::Quit)),
         }
         Ok(None)
@@ -522,13 +545,7 @@ impl App {
             let now = Instant::now();
             self.explorers.retain(|h, seen| platform::exists(*h) && now.duration_since(*seen).as_secs() < 2);
             for w in wins.iter().filter(|w| is_explorer(w)) {
-                if self.explorers.insert(w.hwnd, now).is_none() && self.spare.take().is_none_or(|t| Instant::now() > t) {
-                    let h = w.hwnd;
-                    std::thread::spawn(move || {
-                        let _com = platform::init_com();
-                        platform::take_over(h);
-                    });
-                }
+                self.replace(w.hwnd, false);
             }
         }
         let items = model::items(&self.pins, &wins);
@@ -580,6 +597,20 @@ impl App {
             self.reshape();
         }
         Ok(())
+    }
+
+    /// Troca uma janela do Explorador do Windows pela nossa, se ainda não a viu.
+    fn replace(&mut self, h: isize, now: bool) {
+        if self.explorers.insert(h, Instant::now()).is_some() || self.spare.take().is_some_and(|t| Instant::now() <= t) {
+            return;
+        }
+        if now {
+            platform::hide(h);
+        }
+        std::thread::spawn(move || {
+            let _com = platform::init_com();
+            platform::take_over(h);
+        });
     }
 
     /// Sai da frente de jogos e vídeos em ecrã inteiro.
@@ -753,6 +784,15 @@ impl App {
                 launch("explorer.exe".into());
             }
             Do::Startup(on) => crate::startup::set(on),
+            Do::WinE(on) => {
+                crate::startup::free_win_e(on);
+                self.bar.win_e = on;
+                platform::say(if on {
+                    "Na próxima vez que entrares no Windows, o Win+E abre logo o explorador da Nimbo.\n\nPara ser já, termina a sessão e volta a entrar. Enquanto isto estiver ligado, o Win+E só funciona com a Nimbo aberta."
+                } else {
+                    "O Win+E volta a ser do Windows na próxima vez que entrares."
+                });
+            }
             Do::Taskbar => {
                 if self.alone {
                     taskbar::restore();

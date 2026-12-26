@@ -85,6 +85,8 @@ pub enum Do {
     Taskbar,
     /// Passar a abrir com o Windows, ou deixar.
     Startup(bool),
+    /// Pedir ao Windows que deixe o Win+E para a Nimbo.
+    WinE(bool),
     Restart,
     Quit,
 }
@@ -178,6 +180,8 @@ pub struct Bar {
     menu_hot: Option<usize>,
     /// A taskbar do Windows está escondida (para o texto do menu).
     pub alone: bool,
+    /// O Windows foi avisado para não usar o Win+E.
+    pub win_e: bool,
     dock: Sheet,
     dock_carrier: Carrier,
     panel: Sheet,
@@ -309,6 +313,7 @@ impl Bar {
             menu_rows: vec![],
             menu_hot: None,
             alone: false,
+            win_e: false,
             dock,
             dock_carrier,
             panel,
@@ -643,6 +648,7 @@ impl Bar {
             vec![
                 item('\u{E70F}', "Configuração da Nimbo…", Do::Config),
                 item(if starts { '\u{E73E}' } else { '\u{E7E8}' }, "Abrir com o Windows", Do::Startup(!starts)),
+                item(if self.win_e { '\u{E73E}' } else { '\u{E92E}' }, "Win+E direto", Do::WinE(!self.win_e)),
                 item('\u{E90E}', bar, Do::Taskbar),
                 item('\u{E72C}', "Reiniciar a Nimbo", Do::Restart),
                 item('\u{E711}', "Sair da Nimbo", Do::Quit),

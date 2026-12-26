@@ -4,7 +4,7 @@
 //!   %LOCALAPPDATA%\Programs\Nimbo    os programas
 //!   menu Iniciar > Nimbo             o atalho
 //!   HKCU\...\Run > Nimbo             abrir com o Windows
-//!   HKCU\...\CLSID\{52205fd8...}      o que o Win+E abre, enquanto a Nimbo corre
+//!   HKCU\...\Advanced > DisabledHotkeys  só se se ligar "Win+E direto"
 #![cfg(windows)]
 #![allow(dead_code)] // cada programa só usa uma parte
 
@@ -39,29 +39,39 @@ fn put(key: PCWSTR, name: PCWSTR, value: &str) {
     }
 }
 
-/// O que o Windows corre ao carregar em Win+E, para este utilizador.
-const WIN_E: PCWSTR = w!(r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command");
-const WIN_E_ROOT: PCWSTR = w!(r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}");
+/// Atalhos com a tecla Windows que o Explorador deixa livres, uma letra cada.
+/// Ele só lê isto quando a sessão começa.
+const ADVANCED: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced");
+const FREE: PCWSTR = w!("DisabledHotkeys");
 
-/// Faz o Win+E abrir o nosso explorador, ou volta ao do Windows. Não toca
-/// nisto se outra app já o tiver mudado.
-pub fn win_e(on: bool) {
-    let now = read(WIN_E, PCWSTR::null());
-    let ours = now.as_ref().is_some_and(|c| c.to_lowercase().contains("nimbo-files.exe"));
-    if now.is_some_and(|c| !c.is_empty()) && !ours {
+pub fn win_e_free() -> bool {
+    read(ADVANCED, FREE).is_some_and(|v| v.to_uppercase().contains('E'))
+}
+/// Liberta o Win+E, ou devolve-o, sem mexer nas outras letras.
+pub fn free_win_e(on: bool) {
+    if on == win_e_free() {
         return;
     }
-    let files = guard_exe().map(|g| g.with_file_name("nimbo-files.exe")).filter(|f| on && f.exists());
-    match files {
-        Some(f) => {
-            put(WIN_E, PCWSTR::null(), &format!("\"{}\"", f.display()));
-            // Vazio: usar o comando acima em vez do componente do Windows.
-            put(WIN_E, w!("DelegateExecute"), "");
+    let mut v: String = read(ADVANCED, FREE).unwrap_or_default().chars().filter(|c| !c.eq_ignore_ascii_case(&'e')).collect();
+    if on {
+        v.push('E');
+    }
+    if v.is_empty() {
+        unsafe {
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, ADVANCED, FREE);
         }
-        None if ours => unsafe {
-            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, WIN_E_ROOT);
-        },
-        None => {}
+    } else {
+        put(ADVANCED, FREE, &v);
+    }
+}
+
+/// Desfaz o que a versão de teste anterior escreveu, se ainda lá estiver.
+pub fn forget_win_e() {
+    let command = w!(r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command");
+    if read(command, PCWSTR::null()).is_some_and(|c| c.to_lowercase().contains("nimbo-files.exe")) {
+        unsafe {
+            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, w!(r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}"));
+        }
     }
 }
 
@@ -158,7 +168,8 @@ fn make_shortcut(guard: &Path) -> Result<()> {
 /// um programa não se consegue apagar a si próprio enquanto corre.
 pub fn uninstall() {
     set(false);
-    win_e(false);
+    free_win_e(false);
+    forget_win_e();
     if let Some(p) = shortcut_path() {
         let _ = std::fs::remove_file(p);
     }

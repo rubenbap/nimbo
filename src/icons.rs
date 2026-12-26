@@ -72,6 +72,31 @@ impl IconImage {
     }
 }
 
+/// Recorta o logótipo do Windows do ícone do disco do sistema, onde aparece no
+/// canto de cima à esquerda, a azul, sobre um disco cinzento.
+pub fn windows_mark(disk: &IconImage) -> Option<IconImage> {
+    let (w, h) = (disk.width, disk.height);
+    let at = |x: usize, y: usize| &disk.bgra[(y * w + x) * 4..][..4];
+    let blue = |p: &[u8]| p[3] > 0 && p[0] as i32 - p[2] as i32 > p[3] as i32 / 4;
+    let all = || (0..h / 2).flat_map(|y| (0..w / 2).map(move |x| (x, y))).filter(|(x, y)| blue(at(*x, *y)));
+    let (x0, x1) = (all().map(|p| p.0).min()?, all().map(|p| p.0).max()?);
+    let (y0, y1) = (all().map(|p| p.1).min()?, all().map(|p| p.1).max()?);
+    let (a, b) = (x1 - x0 + 1, y1 - y0 + 1);
+    // Tem de ser um quadrado com tamanho que se veja, senão não é o logótipo.
+    if a.min(b) < w / 8 || a.abs_diff(b) > 3 {
+        return None;
+    }
+    // Uma folga à volta, para ficar do tamanho dos outros ícones.
+    let gap = a.max(b) / 9;
+    let side = a.max(b) + gap * 2;
+    let mut bgra = vec![0; side * side * 4];
+    for (x, y) in all() {
+        let to = ((y - y0 + gap) * side + x - x0 + gap) * 4;
+        bgra[to..to + 4].copy_from_slice(at(x, y));
+    }
+    Some(IconImage { width: side, height: side, bgra })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,6 +149,27 @@ mod tests {
         // 32 px de altura ao centro de 48: 8 linhas transparentes em cima.
         assert_eq!(i.bgra[(7 * 48) * 4 + 3], 0);
         assert_eq!(i.bgra[(8 * 48) * 4..][..4], [10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn tira_o_logotipo_do_disco() {
+        // Disco cinzento com um quadrado azul no canto, e uma luz azul mais abaixo.
+        let mut disk = IconImage { width: 64, height: 64, bgra: [90, 90, 90, 255].repeat(64 * 64) };
+        let mut paint = |x0: usize, y0: usize, n: usize| {
+            for y in y0..y0 + n {
+                for x in x0..x0 + n {
+                    disk.bgra[(y * 64 + x) * 4..][..4].copy_from_slice(&[230, 160, 30, 255]);
+                }
+            }
+        };
+        paint(2, 3, 18);
+        paint(40, 50, 4);
+        let m = windows_mark(&disk).unwrap();
+        assert_eq!(m.width, 22);
+        assert_eq!(m.bgra[..4], [0, 0, 0, 0]);
+        assert_eq!(m.bgra[(2 * 22 + 2) * 4..][..4], [230, 160, 30, 255]);
+        disk.bgra = [90, 90, 90, 255].repeat(64 * 64);
+        assert!(windows_mark(&disk).is_none());
     }
 
     #[test]
