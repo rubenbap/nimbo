@@ -35,6 +35,10 @@ pub struct Config {
     pub show_music: bool,
     /// Avisar quando se ligam uns AirPods.
     pub show_airpods: bool,
+    /// Reciclagem no fim da dock.
+    pub show_trash: bool,
+    /// Terra para mostrar o tempo; vazio: não mostrar, nem ir à internet.
+    pub weather: String,
     pub apps: Vec<AppEntry>,
 }
 
@@ -65,6 +69,8 @@ impl Default for Config {
             show_system: true,
             show_music: true,
             show_airpods: true,
+            show_trash: true,
+            weather: "Porto".into(),
             apps: vec![],
         }
     }

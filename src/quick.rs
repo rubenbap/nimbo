@@ -35,6 +35,8 @@ pub struct State {
     pub volume: f32,
     pub muted: bool,
     pub brightness: Option<f32>,
+    /// Saídas de som: nome e se é a que está em uso.
+    pub outputs: Vec<(String, bool)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -46,6 +48,8 @@ pub enum Order {
     Volume(f32),
     Mute,
     Brightness(f32),
+    /// Passar o som para esta saída, pela ordem de `outputs`.
+    Output(usize),
     /// O Windows avisou que o volume mudou.
     Heard,
 }
@@ -76,6 +80,59 @@ impl IAudioEndpointVolumeCallback_Impl for Ears_Impl {
     fn OnNotify(&self, _: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
         let _ = self.0.send(Order::Heard);
         Ok(())
+    }
+}
+
+/// A interface com que o próprio painel de som do Windows troca de saída. Não
+/// está documentada, mas é a que usam todas as apps que o fazem. Os primeiros
+/// métodos só cá estão para a ordem bater certo.
+#[windows::core::interface("f8679f50-850a-41cf-9c72-430f290290c8")]
+unsafe trait IPolicyConfig: windows::core::IUnknown {
+    unsafe fn m0(&self) -> windows::core::HRESULT;
+    unsafe fn m1(&self) -> windows::core::HRESULT;
+    unsafe fn m2(&self) -> windows::core::HRESULT;
+    unsafe fn m3(&self) -> windows::core::HRESULT;
+    unsafe fn m4(&self) -> windows::core::HRESULT;
+    unsafe fn m5(&self) -> windows::core::HRESULT;
+    unsafe fn m6(&self) -> windows::core::HRESULT;
+    unsafe fn m7(&self) -> windows::core::HRESULT;
+    unsafe fn m8(&self) -> windows::core::HRESULT;
+    unsafe fn m9(&self) -> windows::core::HRESULT;
+    unsafe fn set_default_endpoint(&self, id: windows::core::PCWSTR, role: i32) -> windows::core::HRESULT;
+}
+const POLICY: windows::core::GUID = windows::core::GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+
+/// As saídas ligadas: identificador, nome e se é a escolhida.
+fn outputs() -> Result<Vec<(HSTRING, String, bool)>> {
+    use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+    use windows::Win32::Media::Audio::DEVICE_STATE_ACTIVE;
+    use windows::Win32::System::Com::{CoTaskMemFree, STGM_READ};
+    let id_of = |d: &windows::Win32::Media::Audio::IMMDevice| unsafe {
+        let p = d.GetId()?;
+        let s = p.to_hstring();
+        CoTaskMemFree(Some(p.0.cast()));
+        Ok::<_, windows::core::Error>(s)
+    };
+    unsafe {
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let now = all.GetDefaultAudioEndpoint(eRender, eMultimedia).and_then(|d| id_of(&d)).unwrap_or_default();
+        let list = all.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        let mut v = vec![];
+        for i in 0..list.GetCount()? {
+            let d = list.Item(i)?;
+            let id = id_of(&d)?;
+            let name = d.OpenPropertyStore(STGM_READ)?.GetValue(&PKEY_Device_FriendlyName)?.to_string();
+            let on = id == now;
+            v.push((id, name, on));
+        }
+        Ok(v)
+    }
+}
+fn use_output(id: &HSTRING) -> Result<()> {
+    unsafe {
+        let p: IPolicyConfig = CoCreateInstance(&POLICY, None, CLSCTX_ALL)?;
+        // Sistema, música e chamadas: as três de uma vez.
+        (0..3).try_for_each(|role| p.set_default_endpoint(windows::core::PCWSTR(id.as_ptr()), role).ok())
     }
 }
 
@@ -130,6 +187,12 @@ fn sound(s: &mut State, speaker: &Option<Speaker>) {
     }
 }
 
+fn list_outputs(s: &mut State, ids: &mut Vec<HSTRING>) {
+    let all = outputs().unwrap_or_default();
+    *ids = all.iter().map(|o| o.0.clone()).collect();
+    s.outputs = all.into_iter().map(|o| (o.1, o.2)).collect();
+}
+
 /// Atende os pedidos do painel e os avisos de volume. Entre eles, dorme.
 pub fn run(orders: Receiver<Order>, back: Sender<Order>, news: Sender<State>, wake: impl Fn()) {
     let _com = platform::init_com_free();
@@ -137,6 +200,7 @@ pub fn run(orders: Receiver<Order>, back: Sender<Order>, news: Sender<State>, wa
     let (mut wifi, mut blue) = (None, None);
     let mut range = None;
     let mut speaker = Speaker::new(&back);
+    let mut ids: Vec<HSTRING> = vec![];
     let mut s = State::default();
     let mut last = None;
     loop {
@@ -160,11 +224,20 @@ pub fn run(orders: Receiver<Order>, back: Sender<Order>, news: Sender<State>, wa
         for o in todo {
             match o {
                 Order::Heard => {}
+                Order::Output(n) => {
+                    if let Some(id) = ids.get(n) {
+                        let _ = use_output(id);
+                        speaker = None;
+                        speaker = speaker.or_else(|| Speaker::new(&back));
+                        list_outputs(&mut s, &mut ids);
+                    }
+                }
                 Order::Look => {
                     speaker = None;
                     speaker = speaker.or_else(|| Speaker::new(&back));
                     (wifi, blue) = (radio(RadioKind::WiFi), radio(RadioKind::Bluetooth));
                     s.network = NetworkInformation::GetInternetConnectionProfile().and_then(|p| p.ProfileName()).map(|n| n.to_string()).unwrap_or_default();
+                    list_outputs(&mut s, &mut ids);
                     range = brightness();
                     s.brightness = range.map(|(lo, now, hi)| (now.saturating_sub(lo)) as f32 / (hi - lo) as f32);
                 }

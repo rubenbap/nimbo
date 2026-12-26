@@ -10,11 +10,12 @@ version = "=0.62.2"
 features = [
     "Devices_Bluetooth", "Devices_Bluetooth_Advertisement", "Devices_Enumeration", "Devices_Radios",
     "Networking_Connectivity", "Storage_Streams",
+    "Data_Json", "Web_Http",
     "Foundation", "Foundation_Collections", "Foundation_Numerics",
     "Graphics", "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Graphics_Effects",
     "Media", "Media_Control", "System",
     "UI", "UI_Composition", "UI_Composition_Desktop",
-    "Win32_Devices_Display", "Win32_Foundation", "Win32_Globalization",
+    "Win32_Devices_Display", "Win32_Devices_FunctionDiscovery", "Win32_Devices_Properties", "Win32_Foundation", "Win32_Globalization",
     "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Shutdown",
     "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_DirectComposition", "Win32_Graphics_DirectWrite",
@@ -30,7 +31,7 @@ features = [
 
 [package]
 name = "nimbo"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 description = "Nimbo — dock e barra de menus de vidro para Windows 11, em Rust nativo"
 license = "MIT"

@@ -21,7 +21,7 @@ cima. Em ecrã inteiro (jogos) sai da frente e deixa de trabalhar.
 **Licenças:** `crates/motion`, `shapes` e `compose` vêm do Smooth sob MIT. O
 resto do Smooth é GPL-3.0: **não copiar** nada de `core`, `platform` ou `shell`.
 
-## 2. Estado atual (v0.3, 26/12/2026)
+## 2. Estado atual (v0.4, 26/12/2026)
 
 A v0.1 usava egui: ficava atrás da taskbar e o vidro saía cinzento. A v0.2 foi
 reescrita sobre o compositor do Windows (Windows.UI.Composition).
@@ -44,6 +44,14 @@ reescrita sobre o compositor do Windows (Windows.UI.Composition).
   Mudar o Win+E pelo registo (CLSID 52205fd8) já não resulta no Windows 11 atual.
   "Win+E direto", no menu, liberta o atalho com `DisabledHotkeys` e usa
   RegisterHotKey; exige nova sessão. O menu do botão direito, copiar, apagar e arrastar são os do Windows.
+- **v0.4, por confirmar no PC do Ruben**: roda do rato sobre o altifalante (som)
+  e sobre os reguladores; calendário próprio ao clicar na data ou no tempo, com
+  um botão para as notificações do Windows; "Ouvir em" no Control Center, se
+  houver mais de uma saída (`IPolicyConfig`, interface não documentada do
+  Windows); reciclagem no fim da dock (`show_trash`, ícones 54/55 de
+  `imageres.dll`); tempo do Open-Meteo (`weather`, "Porto" por omissão, "" desliga);
+  o explorador, aberto pela dock sem outra janela, repõe as abas
+  (`%LOCALAPPDATA%\nimbo\abas.txt`). Pelo Win+E não: o Windows pede uma pasta certa.
 - **Botões do Mac nas janelas** (`mac_buttons`, desligados por omissão: o Ruben
   preferiu os do Windows, porque no Discord ficavam mal): desenhados por cima dos do
   Windows na janela da frente (`App::track`), com a cor lida da barra de título.
@@ -57,10 +65,11 @@ reescrita sobre o compositor do Windows (Windows.UI.Composition).
 
 ### Por fazer
 1. Explorador: vista em colunas, pré-visualização com a barra de espaço, editar
-   os favoritos, repor as abas ao abrir.
+   os favoritos.
 2. Ícones da área de notificação; vários ecrãs (só há barra no principal).
 3. Pré-visualização de janelas (`compose/thumbs.rs` já o permite).
 4. Logótipos dos sites do Firefox.
+5. Pesquisa ao estilo do Spotlight; arrastar ícones na dock; atualizações.
 
 ## 3. Estrutura
 
@@ -71,6 +80,8 @@ src/window.rs    -> janelas, eventos, menu, reserva de espaço no ecrã
 src/bar.rs       -> tudo o que se vê
 src/platform.rs  -> perguntas ao Windows: janelas, ícones, música, carga
 src/quick.rs     -> rede, Bluetooth, som, brilho, deteção dos AirPods
+src/dates.rs     -> contas do calendário (com testes)
+src/weather.rs   -> o tempo, do Open-Meteo
 src/pods.rs      -> decifrar a bateria dos AirPods (com testes)
 src/taskbar.rs   -> esconder e repor a taskbar (usado também pelo guarda)
 src/startup.rs   -> instalar, atalho, abrir com o Windows
@@ -79,7 +90,7 @@ src/icons.rs     -> tratamento das imagens (com testes)
 src/config.rs    -> nimbo.toml
 src/bin/guard.rs -> guarda
 src/files/       -> o Explorador: app.rs (janela), shell.rs (Windows), list.rs
-                    e field.rs (lógica, com testes)
+                    field.rs e tabs.rs (lógica, com testes)
 ```
 
 ## 4. Compilar e correr

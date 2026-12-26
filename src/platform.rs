@@ -26,6 +26,43 @@ pub fn exe_of(h: isize) -> String {
     model::file_name(&process_of(inner_window(HWND(h as _))).0)
 }
 
+/// Há um jogo ou vídeo em ecrã inteiro: as threads em espera não fazem nada.
+pub static AWAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Se há alguma coisa na reciclagem.
+pub fn trash_full() -> bool {
+    use windows::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
+    let mut i = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
+    unsafe { SHQueryRecycleBinW(PCWSTR::null(), &mut i) }.is_ok() && i.i64NumItems > 0
+}
+pub fn trash_icon(full: bool, side: i32) -> Option<crate::icons::IconImage> {
+    system_icon(if full { -54 } else { -55 }, side)
+}
+/// Pede ao Windows que avise com `msg` quando a reciclagem mudar.
+pub fn watch_trash(h: HWND, msg: u32) {
+    use windows::Win32::UI::Shell::{
+        FOLDERID_RecycleBinFolder, SHChangeNotifyEntry, SHChangeNotifyRegister, SHGetKnownFolderIDList, SHCNE_DISKEVENTS, SHCNRF_InterruptLevel, SHCNRF_ShellLevel, KF_FLAG_DEFAULT,
+    };
+    unsafe {
+        let Ok(id) = SHGetKnownFolderIDList(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT.0 as u32, None) else { return };
+        let e = SHChangeNotifyEntry { pidl: id, fRecursive: true.into() };
+        SHChangeNotifyRegister(h, SHCNRF_ShellLevel | SHCNRF_InterruptLevel, SHCNE_DISKEVENTS.0 as i32, msg, 1, &e);
+        windows::Win32::System::Com::CoTaskMemFree(Some(id as *const _));
+    }
+}
+/// Esvazia a reciclagem. É o próprio Windows que pergunta se tens a certeza.
+pub fn empty_trash() {
+    use windows::Win32::UI::Shell::SHEmptyRecycleBinW;
+    unsafe {
+        let _ = SHEmptyRecycleBinW(None, PCWSTR::null(), 0);
+    }
+}
+/// Ano, mês e dia.
+pub fn today() -> (i32, u32, u32) {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    (t.wYear as i32, t.wMonth as u32, t.wDay as u32)
+}
+
 fn class_of(h: HWND) -> String {
     let mut buf = [0u16; 128];
     let n = unsafe { GetClassNameW(h, &mut buf) } as usize;
@@ -747,9 +784,13 @@ pub fn load_icon(target: &str, custom: Option<&str>, side: i32) -> Option<crate:
 /// O logótipo do Windows, tirado do próprio Windows: o ícone 36 da biblioteca
 /// do sistema é o disco onde ele está instalado, com o logótipo em cima.
 pub fn windows_logo() -> Option<crate::icons::IconImage> {
+    crate::icons::windows_mark(&system_icon(-36, 256)?)
+}
+/// Um ícone da biblioteca do sistema. Negativo: é o número dele, e não a
+/// posição na lista.
+fn system_icon(index: i32, side: i32) -> Option<crate::icons::IconImage> {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    // Negativo: é o número do ícone, e não a posição na lista.
-    crate::icons::windows_mark(&file_icon(&format!(r"{root}\System32\imageres.dll"), -36, 256)?)
+    file_icon(&format!(r"{root}\System32\imageres.dll"), index, side)
 }
 
 /// Sítios onde procurar o ícone de `target`, do mais certo para o menos.

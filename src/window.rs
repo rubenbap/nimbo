@@ -12,6 +12,7 @@ use crate::platform::{self, Player, Song};
 use crate::pods::Pods;
 use crate::quick::{self, Order, State};
 use crate::taskbar;
+use crate::weather::{self, Weather};
 use smooth_compose::Gfx;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -39,6 +40,7 @@ pub enum End {
 const WM_NEWS: u32 = WM_APP + 1;
 const WM_APPBAR: u32 = WM_APP + 2;
 const WM_ORPHAN: u32 = WM_APP + 3;
+const WM_TRASH: u32 = WM_APP + 4;
 /// HSHELL_FLASH: uma janela pede atenção.
 const FLASH: u32 = 0x8006;
 /// HSHELL_WINDOWCREATED.
@@ -57,7 +59,10 @@ enum Event {
     Up(f32, f32),
     Middle(f32, f32),
     Right(f32, f32),
+    Wheel(f32, f32, f32),
     Timer(usize),
+    /// Mudou alguma coisa na reciclagem.
+    Trash,
     News,
     /// O Windows avisa que uma janela abriu, fechou, mudou ou pede atenção.
     Shell(u32, isize),
@@ -84,11 +89,14 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         WM_LBUTTONUP => Event::Up(at().0, at().1),
         WM_MBUTTONUP => Event::Middle(at().0, at().1),
         WM_RBUTTONUP => Event::Right(at().0, at().1),
+        // As janelas começam no canto do ecrã: as medidas são as mesmas.
+        WM_MOUSEWHEEL => Event::Wheel(at().0, at().1, (wp.0 >> 16) as i16 as f32 / 120.0),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_TIMER => Event::Timer(wp.0),
         WM_NEWS => Event::News,
         WM_HOTKEY => Event::WinE,
         WM_APPBAR => Event::AppBar,
+        WM_TRASH => Event::Trash,
         WM_CLOSE | WM_ORPHAN => Event::Quit,
         WM_ENDSESSION if wp.0 != 0 => {
             // O Windows vai terminar a sessão: não há tempo para mais nada.
@@ -134,6 +142,9 @@ struct App {
     states: Receiver<State>,
     orders: Sender<Order>,
     pods: Receiver<Pods>,
+    weather: Receiver<Weather>,
+    /// A reciclagem mudou e ainda não se foi ver.
+    trash: bool,
     /// Janelas do Explorador do Windows já vistas, e quando pela última vez.
     explorers: HashMap<isize, Instant>,
     /// Até quando deixar abrir o do Windows, a pedido.
@@ -232,6 +243,17 @@ pub fn run(guard: Option<u32>) -> Result<End> {
         if cfg.show_airpods {
             std::thread::spawn(move || quick::airpods(tell, || post(back, WM_NEWS)));
         }
+        let (tell, forecast) = channel();
+        let city = cfg.weather.trim().to_owned();
+        if !city.is_empty() {
+            std::thread::spawn(move || {
+                weather::run(city, |w| {
+                    let ok = tell.send(w).is_ok();
+                    post(back, WM_NEWS);
+                    ok
+                })
+            });
+        }
         let mut app = App {
             show,
             input,
@@ -251,6 +273,8 @@ pub fn run(guard: Option<u32>) -> Result<End> {
             states,
             orders,
             pods,
+            weather: forecast,
+            trash: false,
             explorers: HashMap::new(),
             spare: None,
             win_e: false,
@@ -299,6 +323,9 @@ pub fn run(guard: Option<u32>) -> Result<End> {
             app.bar.win_e = crate::startup::win_e_free();
             platform::note(if app.win_e { "Win+E é nosso" } else { "Win+E é do Windows" });
         }
+        if app.cfg.show_trash {
+            platform::watch_trash(input, WM_TRASH);
+        }
         let _ = RegisterShellHookWindow(input);
         SetTimer(Some(input), SECOND, 1000, None);
         if app.cfg.mac_buttons {
@@ -335,8 +362,20 @@ fn icon_thread(back: isize, side: i32) -> (Sender<IconJob>, Receiver<(String, Ic
     let (done, icons) = channel();
     std::thread::spawn(move || {
         let _com = platform::init_com();
+        let mut full = None;
         for j in todo {
-            let img = if j.key == START { platform::windows_logo() } else { platform::load_icon(&j.target, j.icon.as_deref(), side) };
+            let img = if j.key == START {
+                platform::windows_logo()
+            } else if j.key == model::TRASH {
+                // Contar o que lá está pode demorar: por isso é aqui, e só se
+                // desenha outra vez quando enche ou esvazia.
+                let now = platform::trash_full();
+                if full.replace(now) == Some(now) {
+                    continue;
+                }
+                platform::trash_icon(now, side)
+            } else { platform::load_icon(&j.target, j.icon.as_deref(), side)
+            };
             if let Some(img) = img {
                 if done.send((j.key, img)).is_err() {
                     return;
@@ -480,6 +519,14 @@ impl App {
                 }
                 self.reshape();
             }
+            Event::Wheel(x, y, n) => {
+                self.quiet = 0;
+                if let Some(o) = self.bar.wheel(x, y, n)? {
+                    let _ = self.orders.send(o);
+                }
+            }
+            // Apagar mil ficheiros avisa mil vezes: vê-se na próxima volta do relógio.
+            Event::Trash => self.trash = true,
             Event::Timer(DANCE) => {
                 self.dance += 1;
                 self.bar.dance(self.dance)?;
@@ -504,6 +551,9 @@ impl App {
                 }
                 while let Ok(s) = self.states.try_recv() {
                     self.bar.set_quick(s)?;
+                }
+                while let Ok(w) = self.weather.try_recv() {
+                    self.bar.set_weather(w)?;
                 }
                 while let Ok(p) = self.pods.try_recv() {
                     self.bar.show_pods(p)?;
@@ -571,6 +621,10 @@ impl App {
         if std::mem::take(&mut self.stale) || self.ticks % 5 == 0 {
             self.refresh()?;
         }
+        // De cinco em cinco minutos, para o caso de se perder um aviso.
+        if self.cfg.show_trash && (std::mem::take(&mut self.trash) || self.ticks % 300 == 0) {
+            let _ = self.jobs.send(IconJob { key: model::TRASH.into(), target: String::new(), icon: None });
+        }
         // Sossegada: devolve a memória que só serve para desenhar depressa.
         self.quiet += 1;
         if self.quiet == 5 {
@@ -591,7 +645,10 @@ impl App {
                 self.replace(w.hwnd, false);
             }
         }
-        let items = model::items(&self.pins, &wins);
+        let mut items = model::items(&self.pins, &wins);
+        if self.cfg.show_trash {
+            items.push(model::trash());
+        }
         for i in &items {
             if self.asked.insert(i.key.clone()) {
                 let _ = self.jobs.send(IconJob { key: i.key.clone(), target: i.target.clone(), icon: i.icon.clone() });
@@ -659,6 +716,7 @@ impl App {
     /// Sai da frente de jogos e vídeos em ecrã inteiro.
     fn step_aside(&mut self) {
         let away = platform::fullscreen();
+        platform::AWAY.store(away, std::sync::atomic::Ordering::Relaxed);
         if std::mem::replace(&mut self.away, away) != away {
             let cmd = if away { SW_HIDE } else { SW_SHOWNOACTIVATE };
             unsafe {
@@ -731,7 +789,7 @@ impl App {
             let _ = self.orders.send(Order::Look);
         }
         self.bar.leave()?;
-        self.bar.open_panel(on)?;
+        if on { self.bar.open_panel(true)? } else { self.bar.close_all()? }
         self.reshape();
         Ok(())
     }
@@ -741,10 +799,17 @@ impl App {
         }
     }
 
-    fn open(&self, n: usize) {
-        if let Some(i) = self.bar.item(n) {
-            launch(i.target.clone());
+    fn open(&mut self, n: usize) {
+        if let Some(t) = self.bar.item(n).map(|i| i.target.clone()) {
+            self.start(t);
         }
+    }
+    fn start(&mut self, target: String) {
+        // A reciclagem só o Windows a sabe mostrar: a janela dele fica.
+        if target == model::TRASH {
+            self.spare = Some(Instant::now() + Duration::from_secs(6));
+        }
+        launch(target);
     }
 
     fn act(&mut self, a: Action) -> Result<Option<End>> {
@@ -795,7 +860,12 @@ impl App {
                 return self.carry_out(d);
             }
             Action::Slide(_) | Action::Menu(_) | Action::Nothing => {}
-            Action::Calendar => platform::launch("ms-actioncenter:"),
+            Action::Calendar | Action::Weather => {
+                self.bar.leave()?;
+                self.bar.open_month(!self.bar.month_open())?;
+                self.reshape();
+            }
+            Action::Turn(n) => self.bar.turn(n)?,
         }
         Ok(None)
     }
@@ -803,7 +873,13 @@ impl App {
     /// O que se escolheu num menu.
     fn carry_out(&mut self, d: Do) -> Result<Option<End>> {
         match d {
-            Do::Launch(target) => launch(target),
+            Do::Launch(target) => self.start(target),
+            Do::EmptyTrash => {
+                std::thread::spawn(|| {
+                    let _com = platform::init_com();
+                    platform::empty_trash();
+                });
+            }
             Do::Close(w) => platform::close(&w),
             Do::Focus(w) => platform::focus(w),
             Do::Hide(w) => w.into_iter().for_each(platform::minimize),

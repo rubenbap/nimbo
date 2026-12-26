@@ -12,7 +12,10 @@ taskbar (ou flutua por cima dela), sem injeção, sem hooks e sem administrador.
 
 - Apps fixas e abertas, com os ícones reais e ampliação ao passar o rato.
 - Barra de menus como a do Mac: app da frente, música, processador, memória, horas.
-- Control Center e bateria dos AirPods.
+- Control Center, com escolha da saída de som, e bateria dos AirPods.
+- Calendário e tempo ([Open-Meteo](https://open-meteo.com), CC BY 4.0). É a única
+  coisa que vai à internet; `weather = ""` desliga.
+- Reciclagem na dock; roda do rato no altifalante para mudar o som.
 - Explorador de ficheiros próprio, com abas e o menu normal do Windows.
 - Vidro desfocado ao vivo, com a cor do teu papel de parede.
 - Sai da frente em ecrã inteiro.

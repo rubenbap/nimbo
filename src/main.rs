@@ -4,9 +4,11 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod config;
+mod dates;
 mod icons;
 mod model;
 mod pods;
+mod weather;
 
 #[cfg(windows)]
 mod bar;

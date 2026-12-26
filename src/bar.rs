@@ -5,11 +5,13 @@
 //! As medidas são em píxeis lógicos até ao momento de falar com o compositor.
 
 use crate::config::Config;
+use crate::dates;
 use crate::icons::IconImage;
 use crate::model::Item;
 use crate::platform::{self, Player, Song};
 use crate::pods::Pods;
 use crate::quick::{Order, State};
+use crate::weather::Weather;
 use smooth_compose::glass::{fade, Backdrop, Glass, GlassStyle, Shape};
 use smooth_compose::parts::{glide, Lens, Wave};
 use smooth_compose::play::{bloom, hop, Away, Carrier};
@@ -33,6 +35,9 @@ const MONO: &str = "nimbo:mono";
 /// Margem interior da dock.
 const PAD: f32 = 8.0;
 const PANEL: f32 = 324.0;
+/// Largura do calendário e lado de cada dia.
+const MONTH: f32 = 292.0;
+const DAY: f32 = 38.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -42,6 +47,10 @@ pub enum Action {
     Music(PlayerKey),
     Control,
     Calendar,
+    /// O tempo, na barra: abre também o calendário.
+    Weather,
+    /// Andar estes meses no calendário; 0 volta ao de hoje.
+    Turn(i32),
     Order(Order),
     Slide(Slider),
     Open(&'static str),
@@ -83,6 +92,7 @@ pub enum Do {
     /// O do Windows, sem a Nimbo o trocar pelo dela.
     WindowsExplorer,
     Taskbar,
+    EmptyTrash,
     /// Passar a abrir com o Windows, ou deixar.
     Startup(bool),
     /// Pedir ao Windows que deixe o Win+E para a Nimbo.
@@ -188,6 +198,12 @@ pub struct Bar {
     dock_carrier: Carrier,
     panel: Sheet,
     pods: Sheet,
+    /// O calendário e o mês que mostra.
+    month: Sheet,
+    month_at: (i32, u32),
+    weather: Option<Weather>,
+    /// Está-se a mudar o som com a roda: a etiqueta diz quanto.
+    rolled: bool,
     label: Sheet,
     ready: bool,
     /// O que a etiqueta diz e sobre que sítio.
@@ -285,6 +301,7 @@ impl Bar {
         let menu = sheet((0.0, 0.0), &solid)?;
         let dock = sheet((0.0, 1.0), &colors)?;
         let (label, panel, pods) = (sheet((0.5, 1.0), &solid)?, sheet((1.0, 0.0), &solid)?, sheet((1.0, 0.0), &solid)?);
+        let month = sheet((1.0, 0.0), &solid)?;
         let shelf = c.CreateContainerVisual()?;
         let dock_carrier = Carrier::new(&gfx, &dock.glass)?;
         // Fora do vidro, para continuarem à vista quando ele está desligado.
@@ -294,7 +311,7 @@ impl Bar {
         let lights = gfx.layer()?;
         lights.visual.SetIsVisible(false)?;
         kids.InsertAtTop(&lights.visual)?;
-        for v in [&dock_carrier.visual, &top.glass.root, &label.glass.root, &pods.glass.root, &panel.glass.root, &menu.glass.root] {
+        for v in [&dock_carrier.visual, &top.glass.root, &label.glass.root, &pods.glass.root, &panel.glass.root, &month.glass.root, &menu.glass.root] {
             kids.InsertAtTop(v)?;
         }
         dock_carrier.stow()?;
@@ -323,6 +340,10 @@ impl Bar {
             dock_carrier,
             panel,
             pods,
+            month,
+            month_at: (2000, 1),
+            weather: None,
+            rolled: false,
             label,
             ready: false,
             label_for: None,
@@ -431,6 +452,10 @@ impl Bar {
             v.extend(self.panel_parts().into_iter().map(|(r, a)| (r.offset(self.panel.at.x, self.panel.at.y), a)));
             v.push((self.panel.at, Action::Nothing));
         }
+        if self.month_open() {
+            v.extend(self.month_parts().into_iter().map(|(r, a)| (r.offset(self.month.at.x, self.month.at.y), a)));
+            v.push((self.month.at, Action::Nothing));
+        }
         v.extend(self.top_parts().into_iter().map(|p| (p.at, p.act)));
         v.push((self.top.at, Action::Nothing));
         let (a, cell) = (self.dock.at, self.cell());
@@ -512,6 +537,10 @@ impl Bar {
         };
         let when = format!("{}  {}", self.time.0, self.time.1);
         put(wide(&when, 13.0, 500) + 16.0, Action::Calendar, Look::Text(when, 500));
+        if let Some(t) = &self.weather {
+            let t = format!("{} {}°", t.symbol, t.degrees);
+            put(wide(&t, 13.0, 500) + 16.0, Action::Weather, Look::Text(t, 500));
+        }
         put(34.0, Action::Control, Look::Glyph('\u{E9E9}'));
         put(32.0, Action::Order(Order::Mute), Look::Glyph(self.volume_glyph()));
         let net = if self.quick.wifi == Some(true) { '\u{E701}' } else { '\u{E839}' };
@@ -544,7 +573,8 @@ impl Bar {
                 let r = part.at;
                 // O título do menu aberto fica realçado.
                 let lit = matches!((&part.act, open), (Action::Menu(m), Some((o, _))) if *m == o)
-                    || (part.act == Action::Control && matches!(part.look, Look::Glyph(_)) && self.panel_open());
+                    || (part.act == Action::Control && matches!(part.look, Look::Glyph(_)) && self.panel_open())
+                    || (part.act == Action::Calendar && self.month_open());
                 if lit {
                     d.fill(r.inset(1.0, 3.0), 5.0, p.text.alpha(0.2));
                 }
@@ -651,11 +681,12 @@ impl Bar {
     // ---- Menus ----
 
     pub fn anything_open(&self) -> bool {
-        self.panel_open() || self.menu_open.is_some()
+        self.panel_open() || self.month_open() || self.menu_open.is_some()
     }
     pub fn close_all(&mut self) -> Result<()> {
         self.close_menu()?;
         self.open_panel(false)?;
+        self.open_month(false)?;
         self.refresh_top()
     }
     fn close_menu(&mut self) -> Result<()> {
@@ -721,6 +752,14 @@ impl Bar {
             }
             v
         };
+        let of_trash = |i: &Item| {
+            vec![
+                Row::Head(i.key.clone(), i.name.clone(), "O que apagaste".into()),
+                Row::Line,
+                item('\u{E8A7}', "Abrir", open(&i.target)),
+                item('\u{E74D}', "Esvaziar…", Do::EmptyTrash),
+            ]
+        };
         match m {
             Menu::Nimbo => {
                 let mut v = vec![
@@ -758,6 +797,7 @@ impl Bar {
                 key('\u{E711}', "Fechar janela", "Alt+F4", Do::Close(vec![self.active])),
             ],
             Menu::Dock(n) => match n.and_then(|n| self.items.get(n)) {
+                Some(i) if i.key == crate::model::TRASH => of_trash(i),
                 Some(i) => of_app(i),
                 None => mine(),
             },
@@ -784,6 +824,7 @@ impl Bar {
             return self.close_all();
         }
         self.open_panel(false)?;
+        self.open_month(false)?;
         self.hide_pods()?;
         self.show_label(None)?;
         let was = self.menu_open.replace((m, x)).is_some();
@@ -978,6 +1019,7 @@ impl Bar {
         let time = self.motion.popover();
         if on {
             self.close_menu()?;
+            self.open_month(false)?;
             self.hide_pods()?;
             self.paint_panel_at(None)?;
             let r = self.px(self.panel.at);
@@ -1002,6 +1044,15 @@ impl Bar {
         v.push((rect(w - 48.0, y, 36.0, 25.0), Action::Order(Order::Mute)));
         v.push((rect(12.0, y, w - 24.0, 58.0), Action::Slide(Slider::Volume)));
         y += 70.0;
+        // Uma só saída não dá que escolher.
+        if q.outputs.len() > 1 {
+            y += 28.0;
+            for n in 0..q.outputs.len().min(6) {
+                v.push((rect(12.0, y, w - 24.0, 32.0), Action::Order(Order::Output(n))));
+                y += 32.0;
+            }
+            y += 16.0;
+        }
         if q.brightness.is_some() {
             v.push((rect(12.0, y, w - 24.0, 58.0), Action::Slide(Slider::Brightness)));
             y += 70.0;
@@ -1055,6 +1106,17 @@ impl Bar {
                         tile(d, *r, '\u{E839}', "Rede", if on { &q.network } else { "Sem ligação" }, on);
                     }
                     Action::Order(Order::Mute) => mute = Some(*r),
+                    Action::Order(Order::Output(n)) => {
+                        let count = q.outputs.len().min(6) as f32;
+                        if *n == 0 {
+                            d.fill(rect(r.x, r.y - 28.0, r.w, 28.0 + 32.0 * count + 4.0), 18.0, p.card);
+                            d.text("Ouvir em", rect(r.x + 14.0, r.y - 22.0, 160.0, 16.0), text(12.0, 600, Align::Left, p.text));
+                        }
+                        let (name, on) = &q.outputs[*n];
+                        d.circle(r.x + 26.0, r.cy(), 12.0, if *on { p.accent } else { p.track });
+                        d.icon(output_glyph(name), rect(r.x + 14.0, r.y, 24.0, r.h), 11.5, if *on { p.on_accent } else { p.text });
+                        d.text(name, rect(r.x + 48.0, r.y, r.w - 62.0, r.h), text(12.5, if *on { 600 } else { 400 }, Align::Left, p.text));
+                    }
                     Action::Order(Order::Bluetooth) => tile(d, *r, '\u{E702}', "Bluetooth", state(q.bluetooth == Some(true)), q.bluetooth == Some(true)),
                     Action::Open("ms-settings:bluetooth") => tile(d, *r, '\u{E702}', "Bluetooth", "Não disponível", false),
                     Action::Slide(s) => {
@@ -1151,6 +1213,99 @@ impl Bar {
         Ok(())
     }
 
+    // ---- Calendário ----
+
+    pub fn month_open(&self) -> bool {
+        self.month.glass.visible()
+    }
+    pub fn open_month(&mut self, on: bool) -> Result<()> {
+        if on == self.month_open() {
+            return Ok(());
+        }
+        let time = self.motion.popover();
+        if on {
+            self.close_menu()?;
+            self.open_panel(false)?;
+            self.hide_pods()?;
+            let (y, m, _) = platform::today();
+            self.month_at = (y, m);
+            self.paint_month()?;
+            let r = self.px(self.month.at);
+            self.month.glass.pop_in((r.right() - 60.0 * self.k, r.y), time)?;
+        } else {
+            self.month.glass.pop_out(time)?;
+        }
+        self.refresh_top()
+    }
+    pub fn turn(&mut self, by: i32) -> Result<()> {
+        let (y, m, _) = platform::today();
+        self.month_at = if by == 0 { (y, m) } else { dates::shift(self.month_at.0, self.month_at.1, by) };
+        self.paint_month()
+    }
+    /// Onde começam os dias: por cima ficam o mês e as letras da semana.
+    const DAYS_AT: f32 = 74.0;
+    fn month_parts(&self) -> Vec<(Rect, Action)> {
+        let h = self.month.at.h;
+        vec![
+            (rect(12.0, 10.0, MONTH - 96.0, 32.0), Action::Turn(0)),
+            (rect(MONTH - 80.0, 10.0, 34.0, 32.0), Action::Turn(-1)),
+            (rect(MONTH - 46.0, 10.0, 34.0, 32.0), Action::Turn(1)),
+            (rect(12.0, h - 46.0, MONTH - 24.0, 34.0), Action::Open("ms-actioncenter:")),
+        ]
+    }
+    fn paint_month(&mut self) -> Result<()> {
+        let (p, (year, month), today, weather) = (self.colors, self.month_at, platform::today(), self.weather.clone());
+        let city = self.cfg.weather.clone();
+        let days = Self::DAYS_AT + 6.0 * 32.0;
+        let h = days + if weather.is_some() { 64.0 } else { 0.0 } + 8.0 + 46.0;
+        self.month.at = rect(self.size.0 - MONTH - 8.0, TOP + 8.0, MONTH, h);
+        let r = self.px(self.month.at);
+        self.month.glass.pin(&self.month.holder, r.w, r.h)?;
+        self.month.glass.move_to(Shape { rect: r, radius: 22.0 * self.k }, None)?;
+        let parts = self.month_parts();
+        self.month.layer.paint(MONTH, h, self.k, |d| {
+            let title = format!("{} {year}", dates::MONTHS[month as usize - 1]);
+            d.text(&title, rect(20.0, 10.0, MONTH - 110.0, 32.0), text(15.0, 700, Align::Left, p.text));
+            d.icon('\u{E76B}', parts[1].0, 11.0, p.text);
+            d.icon('\u{E76C}', parts[2].0, 11.0, p.text);
+            let x = |i: usize| (MONTH - DAY * 7.0) / 2.0 + DAY * (i % 7) as f32;
+            for (i, l) in dates::DAYS.iter().enumerate() {
+                d.text(l, rect(x(i), 50.0, DAY, 18.0), text(11.0, 600, Align::Center, p.dim));
+            }
+            for (i, (n, mine)) in dates::grid(year, month).into_iter().enumerate() {
+                let r = rect(x(i), Self::DAYS_AT + 32.0 * (i / 7) as f32, DAY, 32.0);
+                let now = mine && (year, month, n) == today;
+                if now {
+                    d.circle(r.cx(), r.cy(), 14.5, p.accent);
+                }
+                let col = match (now, mine, i % 7 >= 5) {
+                    (true, ..) => p.on_accent,
+                    (_, false, _) => p.dim.alpha(0.35),
+                    (_, _, true) => p.dim,
+                    _ => p.text,
+                };
+                d.text(&n.to_string(), r, text(13.0, if now { 700 } else { 500 }, Align::Center, col));
+            }
+            if let Some(t) = &weather {
+                let c = rect(12.0, days + 6.0, MONTH - 24.0, 52.0);
+                d.fill(c, 14.0, p.card);
+                d.text(t.symbol, rect(c.x + 10.0, c.y, 34.0, c.h), text(22.0, 400, Align::Center, p.text));
+                d.text(&format!("{}°  {}", t.degrees, t.words), rect(c.x + 54.0, c.y + 8.0, c.w - 64.0, 19.0), text(13.5, 600, Align::Left, p.text));
+                d.text(&format!("{city}, dados do Open-Meteo"), rect(c.x + 54.0, c.y + 28.0, c.w - 64.0, 15.0), text(11.0, 400, Align::Left, p.dim));
+            }
+            let b = parts[3].0;
+            d.fill(b, 12.0, p.card);
+            d.text("Notificações do Windows", b, text(12.5, 500, Align::Center, p.text));
+        })
+    }
+    pub fn set_weather(&mut self, w: Weather) -> Result<()> {
+        self.weather = Some(w);
+        if self.month_open() {
+            self.paint_month()?;
+        }
+        self.refresh_top()
+    }
+
     // ---- Novidades ----
 
     /// Devolve se a forma da dock mudou.
@@ -1206,6 +1361,9 @@ impl Bar {
             return Ok(());
         }
         self.time = t;
+        if self.month_open() {
+            self.paint_month()?; // pode ter mudado o dia
+        }
         self.refresh_top()
     }
     pub fn set_load(&mut self, l: (f32, f32)) -> Result<()> {
@@ -1292,10 +1450,48 @@ impl Bar {
         let on = ly >= d.y && lx >= d.x - more && lx < d.right() + more && !self.anything_open();
         // Nas pontas, a dock não foge mais do que o último ícone.
         let shape = self.widen(on.then(|| lx.clamp(d.x + PAD, d.right() - PAD)))?;
-        self.show_label(self.spot(x, y))?;
+        let spot = self.spot(x, y);
+        self.rolled &= matches!(spot, Some((_, Action::Order(Order::Mute))));
+        self.show_label(spot)?;
         Ok(shape)
     }
+    /// A roda do rato: muda o som ou o brilho, ou anda no calendário. Devolve o
+    /// que há a pedir ao Windows.
+    pub fn wheel(&mut self, x: f32, y: f32, notches: f32) -> Result<Option<Order>> {
+        if self.sliding.is_some() {
+            return Ok(None);
+        }
+        let (month, at) = (self.month.at, (x / self.k, y / self.k));
+        if self.month_open() && month.contains(at.0, at.1) {
+            // Um touchpad manda muitos bocadinhos: só contam os passos inteiros.
+            if notches.abs() >= 1.0 {
+                self.turn(if notches > 0.0 { -1 } else { 1 })?;
+            }
+            return Ok(None);
+        }
+        let spot = self.spot(x, y);
+        let order = match spot.as_ref().map(|s| &s.1) {
+            Some(Action::Order(Order::Mute) | Action::Slide(Slider::Volume)) => {
+                let v = (self.quick.volume + notches * 0.04).clamp(0.0, 1.0);
+                (self.quick.volume, self.quick.muted) = (v, false);
+                self.rolled = true;
+                Order::Volume(v)
+            }
+            Some(Action::Slide(Slider::Brightness)) => {
+                let Some(v) = self.quick.brightness else { return Ok(None) };
+                let v = (v + notches * 0.05).clamp(0.0, 1.0);
+                self.quick.brightness = Some(v);
+                Order::Brightness(v)
+            }
+            _ => return Ok(None),
+        };
+        self.paint_panel()?;
+        self.refresh_top()?;
+        self.show_label(spot)?;
+        Ok(Some(order))
+    }
     pub fn leave(&mut self) -> Result<bool> {
+        self.rolled = false;
         if std::mem::take(&mut self.lights_hot) {
             self.paint_lights()?;
         }
@@ -1322,6 +1518,8 @@ impl Bar {
             (Action::Music(PlayerKey::Toggle), _) if playing => "Pausar",
             (Action::Music(PlayerKey::Toggle), _) => "Reproduzir",
             (Action::Music(PlayerKey::Next), _) => "Seguinte",
+            (Action::Order(Order::Mute), _) if self.rolled => return Some(format!("Som {:.0}%", self.quick.volume * 100.0)),
+            (Action::Weather, _) => self.weather.as_ref()?.words,
             (Action::Order(Order::Mute), _) if self.quick.muted => "Repor som",
             (Action::Order(Order::Mute), _) => "Silenciar",
             (Action::Open("ms-settings:network"), _) if self.quick.wifi == Some(true) => "Wi-Fi",
@@ -1412,7 +1610,7 @@ impl Bar {
         if self.pods_news.as_ref().is_some_and(|p| now >= p.1) {
             self.hide_pods()?;
         }
-        for s in [&self.label, &self.panel, &self.pods, &self.menu] {
+        for s in [&self.label, &self.panel, &self.pods, &self.month, &self.menu] {
             s.glass.tick(now)?;
         }
         Ok(())
@@ -1439,6 +1637,13 @@ impl Bar {
             None => Ok(()),
         }
     }
+}
+
+/// Auscultadores ou coluna, pelo nome.
+fn output_glyph(name: &str) -> char {
+    let n = name.to_lowercase();
+    let ears = ["ausc", "head", "ear", "pods", "buds", "hands-free"].iter().any(|w| n.contains(w));
+    if ears { '\u{E7F6}' } else { '\u{E7F5}' }
 }
 
 /// A calha de um regulador, dentro do seu cartão.

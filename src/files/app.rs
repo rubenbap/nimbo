@@ -5,6 +5,7 @@
 
 use super::field::Field;
 use super::list::{self, Entry, Selection, Sort};
+use super::tabs;
 use super::shell::{self, Chosen, Place, Watch};
 use crate::config::Config;
 use crate::icons::IconImage;
@@ -305,6 +306,11 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         WM_NEWS => Event::News,
         WM_CHANGED => Event::Changed,
         WM_TIMER => Event::Timer(wp.0),
+        // O Windows vai fechar tudo: já não se chega ao fim do programa.
+        WM_ENDSESSION if wp.0 != 0 => {
+            APP.with(|a| a.try_borrow().iter().for_each(|a| a.iter().for_each(App::remember)));
+            return LRESULT(0);
+        }
         WM_DESTROY => {
             unsafe { PostQuitMessage(0) };
             return LRESULT(0);
@@ -394,6 +400,8 @@ pub fn run(start: Option<String>, pick: Option<String>) -> Result<()> {
 
         let gfx = Gfx::new()?;
         let target = gfx.compositor.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(h, false)?;
+        // Com outra janela nossa aberta, esta não repete as abas dela.
+        let alone = start.is_none() && !others(h);
         let app = App::new(h, gfx, k)?;
         target.SetRoot(&app.glass.root)?;
         shell::accept_drops(h, app.dir.clone())?;
@@ -404,7 +412,7 @@ pub fn run(start: Option<String>, pick: Option<String>) -> Result<()> {
         let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some((&mut area as *mut RECT).cast()), Default::default());
         let (x, y) = ((area.left + area.right - w) / 2, (area.top + area.bottom - t) / 2);
         SetWindowPos(h, None, x, y.max(area.top), w, t, SWP_NOZORDER | SWP_FRAMECHANGED)?;
-        APP.with_borrow_mut(|a| a.as_mut().map(|a| a.start(start, pick)).unwrap_or(Ok(())))?;
+        APP.with_borrow_mut(|a| a.as_mut().map(|a| a.start(start, pick, alone)).unwrap_or(Ok(())))?;
         let _ = ShowWindow(h, SW_SHOWNORMAL);
         let _ = SetForegroundWindow(h);
         if GetForegroundWindow() != h {
@@ -419,10 +427,51 @@ pub fn run(start: Option<String>, pick: Option<String>) -> Result<()> {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        APP.with_borrow(|a| a.iter().for_each(App::remember));
         // O observador da pasta e os vidros têm de sair antes do COM.
         APP.set(None);
         Ok(())
     }
+}
+
+/// Há outra janela dos Ficheiros aberta?
+fn others(mine: HWND) -> bool {
+    let mut last = None;
+    for _ in 0..50 {
+        match unsafe { FindWindowExW(None, last, w!("NimboFiles"), None) } {
+            Ok(h) if h == mine => last = Some(h),
+            Ok(_) => return true,
+            Err(_) => return false,
+        }
+    }
+    false
+}
+fn tabs_file() -> Option<std::path::PathBuf> {
+    Some(dirs::data_local_dir()?.join("nimbo").join("abas.txt"))
+}
+/// Que pastas já não existem. Um disco a dormir ou de rede pode demorar a
+/// responder: passado um instante, conta como se lá estivesse.
+fn missing(text: &str) -> HashSet<String> {
+    let (tell, news) = channel();
+    let mut left = 0;
+    for p in text.split('\n').skip(1).take(30).filter(|p| !p.is_empty()).map(str::to_owned) {
+        left += 1;
+        let tell = tell.clone();
+        std::thread::spawn(move || {
+            let gone = !std::path::Path::new(&p).is_dir();
+            let _ = tell.send((p, gone));
+        });
+    }
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(250);
+    let mut out = HashSet::new();
+    while left > 0 {
+        let Ok((p, gone)) = news.recv_timeout(end.saturating_duration_since(std::time::Instant::now())) else { break };
+        left -= 1;
+        if gone {
+            out.insert(p);
+        }
+    }
+    out
 }
 
 /// Só estes têm uma imagem própria por ficheiro; os outros partilham a do tipo.
@@ -528,7 +577,19 @@ impl App {
         })
     }
 
-    fn start(&mut self, path: Option<String>, pick: Option<String>) -> Result<()> {
+    /// Guarda as abas para a próxima vez.
+    fn remember(&self) {
+        // Ficou outra janela aberta: as abas a guardar serão as dela.
+        if others(self.h) {
+            return;
+        }
+        let Some(f) = tabs_file() else { return };
+        let paths: Vec<String> = self.tabs.iter().map(|t| t.path.clone()).collect();
+        let _ = f.parent().map(std::fs::create_dir_all);
+        let _ = std::fs::write(f, tabs::write(&paths, self.tab));
+    }
+
+    fn start(&mut self, path: Option<String>, pick: Option<String>, alone: bool) -> Result<()> {
         // Os discos aparecem na barra lateral, por baixo dos favoritos.
         // Noutra thread: um disco de rede desligado pode demorar a responder.
         let (tell, back) = (self.tell.clone(), self.h.0 as isize);
@@ -537,6 +598,15 @@ impl App {
             post(back, WM_NEWS);
         });
         self.places.push(Place { name: "Este PC".into(), path: String::new(), glyph: '\u{E977}' });
+        let old = tabs_file().filter(|_| alone).and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| {
+            let gone = missing(&t);
+            tabs::read(&t, |p| gone.contains(p))
+        });
+        if let Some((paths, now)) = old {
+            self.tabs = paths.into_iter().map(|path| Tab { path, ..Default::default() }).collect();
+            self.show_tab(now);
+            return self.resize();
+        }
         let home = dirs::home_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let path = match path {
             Some(p) if p == crate::model::THIS_PC => String::new(),

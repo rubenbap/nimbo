@@ -4,6 +4,7 @@
 
 mod field;
 mod list;
+mod tabs;
 
 #[cfg(windows)]
 mod app;

@@ -14,6 +14,8 @@ mac_buttons = false     # experimental: botões do Mac nas janelas que o permita
 mac_buttons_skip = []   # com eles ligados, apps a deixar de fora
 show_system = true      # processador e memória na barra de menus
 show_music = true       # música na barra de menus
+show_trash = true       # reciclagem no fim da dock
+weather = "Porto"       # terra para mostrar o tempo (usa a internet); "" desliga
 show_airpods = true     # janela com a bateria ao ligar os AirPods
 
 # Apps fixas. As que estiverem abertas aparecem sempre, mesmo sem estar aqui.

@@ -38,6 +38,8 @@ pub fn file_name(path: &str) -> String {
 
 /// O Explorador da Nimbo, na config e na dock.
 pub const FILES: &str = "nimbo:ficheiros";
+/// A reciclagem, na dock.
+pub const TRASH: &str = "shell:RecycleBinFolder";
 /// "Este PC", como argumento do nosso explorador.
 pub const THIS_PC: &str = "nimbo:pc";
 /// O nosso explorador foi aberto no lugar do do Windows.
@@ -109,6 +111,10 @@ pub fn unique(pins: Vec<Pin>) -> Vec<Pin> {
         }
     }
     out
+}
+
+pub fn trash() -> Item {
+    Item { key: TRASH.into(), name: "Reciclagem".into(), target: TRASH.into(), icon: None, wins: vec![] }
 }
 
 pub fn items(pins: &[Pin], wins: &[Win]) -> Vec<Item> {
