@@ -170,6 +170,8 @@ pub struct Bar {
     motion: Motion,
     colors: Palette,
     top: Sheet,
+    /// Processador e memória, à parte: mudam sempre, e o resto da barra não.
+    meters: Layer,
     menu: Sheet,
     /// Botões do Mac na janela da frente: janela, sítio e cor de fundo.
     lights: Layer,
@@ -278,6 +280,8 @@ impl Bar {
         let flat = GlassStyle::new(&gfx, style.backdrop.clone(), k, 0.0)?;
         let top = sheet((0.5, 0.0), &colors)?;
         top.glass.style(&flat, &strip)?;
+        let meters = gfx.layer()?;
+        top.holder.Children()?.InsertAtTop(&meters.visual)?;
         let menu = sheet((0.0, 0.0), &solid)?;
         let dock = sheet((0.0, 1.0), &colors)?;
         let (label, panel, pods) = (sheet((0.5, 1.0), &solid)?, sheet((1.0, 0.0), &solid)?, sheet((1.0, 0.0), &solid)?);
@@ -305,6 +309,7 @@ impl Bar {
             motion,
             colors,
             top,
+            meters,
             menu,
             lights,
             lights_on: None,
@@ -348,6 +353,14 @@ impl Bar {
         let files = include_bytes!("../assets/ficheiros-96.bgra").to_vec();
         bar.pictures.insert(crate::model::FILES.into(), Bitmap::new(96, 96, files));
         Ok(bar)
+    }
+
+    /// O maior tamanho a que um ícone se vê, em píxeis.
+    pub fn largest_icon(&self) -> f32 {
+        self.art() * self.cfg.hover_zoom * self.k
+    }
+    pub fn trim(&self) {
+        self.gfx.trim();
     }
 
     fn cell(&self) -> f32 {
@@ -543,15 +556,14 @@ impl Bar {
                     }
                     Look::Text(t, weight) => d.text(t, r, text(13.0, *weight, Align::Center, p.text)),
                     Look::Glyph(g) => d.icon(*g, r, 14.0, p.text),
-                    Look::Ring(g, v, col) => {
-                        d.ring(r.x + 13.0, r.cy(), 8.0, 2.0, *v, *col, p.track);
-                        d.icon(*g, rect(r.x + 3.0, 0.0, 20.0, TOP), 7.5, p.text);
-                        d.text(&format!("{:.0}%", v * 100.0), rect(r.x + 26.0, 0.0, 36.0, TOP), text(12.0, 500, Align::Left, p.text));
-                    }
+                    // Os medidores têm a camada deles.
+                    Look::Ring(..) if part.act == Action::Load => {}
+                    Look::Ring(g, v, col) => gauge(d, r, *g, *v, *col, &p),
                     Look::Song(t) => d.text(t, rect(r.x + 28.0, 0.0, r.w - 34.0, TOP), text(12.5, 500, Align::Left, p.text)),
                 }
             }
         })?;
+        self.paint_meters(&parts)?;
         let song = parts.iter().find(|p| matches!(p.look, Look::Song(_)));
         if self.wave.is_none() && song.is_some() {
             let w = Wave::new(&self.gfx, rect(0.0, 0.0, 15.0 * k, 12.0 * k), p.accent)?;
@@ -565,6 +577,21 @@ impl Bar {
             }
         }
         Ok(())
+    }
+    fn paint_meters(&self, parts: &[Part]) -> Result<()> {
+        let mine: Vec<&Part> = parts.iter().filter(|p| p.act == Action::Load).collect();
+        self.meters.visual.SetIsVisible(!mine.is_empty())?;
+        let Some(x) = mine.iter().map(|p| p.at.x).min_by(f32::total_cmp) else { return Ok(()) };
+        let w = mine.iter().map(|p| p.at.w).sum();
+        let p = self.colors;
+        self.meters.paint(w, TOP, self.k, |d| {
+            for part in &mine {
+                if let Look::Ring(g, v, col) = part.look {
+                    gauge(d, part.at.offset(-x, 0.0), g, v, col, &p);
+                }
+            }
+        })?;
+        self.meters.visual.SetOffset(v3((x * self.k).round(), 0.0))
     }
     fn refresh_top(&mut self) -> Result<()> {
         self.paint_top()?;
@@ -581,7 +608,8 @@ impl Bar {
                 *l = 0.45 + 0.3 * t.sin() + 0.2 * (t * 1.63).cos();
             }
         }
-        w.set(&v, Duration::from_millis(240))
+        // Curto, com pausa a seguir: enquanto algo anima, a placa gráfica não descansa.
+        w.set(&v, Duration::from_millis(170))
     }
     pub fn dancing(&self) -> bool {
         self.cfg.show_music && self.song.as_ref().is_some_and(|s| s.playing)
@@ -1186,7 +1214,8 @@ impl Bar {
             return Ok(());
         }
         self.load = l;
-        self.paint_top()
+        let parts = self.top_parts();
+        self.paint_meters(&parts)
     }
     pub fn set_quick(&mut self, mut s: State) -> Result<()> {
         // Enquanto se arrasta, quem manda é o rato.
@@ -1415,6 +1444,12 @@ impl Bar {
 /// A calha de um regulador, dentro do seu cartão.
 fn track(r: Rect) -> Rect {
     rect(r.x + 12.0, r.y + 26.0, r.w - 24.0, 24.0)
+}
+
+fn gauge(d: &Painter, r: Rect, glyph: char, v: f32, col: Color, p: &Palette) {
+    d.ring(r.x + 13.0, r.cy(), 8.0, 2.0, v, col, p.track);
+    d.icon(glyph, rect(r.x + 3.0, 0.0, 20.0, TOP), 7.5, p.text);
+    d.text(&format!("{:.0}%", v * 100.0), rect(r.x + 26.0, 0.0, 36.0, TOP), text(12.0, 500, Align::Left, p.text));
 }
 
 struct Part {

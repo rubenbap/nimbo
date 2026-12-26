@@ -30,7 +30,7 @@ features = [
 
 [package]
 name = "nimbo"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 description = "Nimbo — dock e barra de menus de vidro para Windows 11, em Rust nativo"
 license = "MIT"

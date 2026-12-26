@@ -97,6 +97,11 @@ abrir, o motivo fica em `%LOCALAPPDATA%\nimbo\erro.txt`.
 
 ## 5. Notas
 
+- **Gastar o mínimo** (exigência do Ruben): nada de perguntar ao Windows de
+  tempos a tempos o que ele avisa sozinho. Música, volume e janelas chegam por
+  avisos; só o relógio (1 s) e o processador/memória (2 s) são periódicos. Em
+  ecrã inteiro para quase tudo. `ferramentas/medir.ps1` mede CPU e memória.
+
 - O Wine não tem o compositor: a parte visual só se testa em Windows a sério.
 - Em Linux, `cargo test` corre a lógica (config, modelo, ícones).
 - Fechar a barra antes de compilar, senão o .exe está em uso.

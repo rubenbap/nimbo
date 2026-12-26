@@ -43,6 +43,8 @@ const WM_ORPHAN: u32 = WM_APP + 3;
 const FLASH: u32 = 0x8006;
 /// HSHELL_WINDOWCREATED.
 const CREATED: u32 = 1;
+/// HSHELL_REDRAW.
+const REDRAW: u32 = 6;
 const SECOND: usize = 1;
 const DANCE: usize = 2;
 const LIGHTS: usize = 3;
@@ -128,7 +130,7 @@ struct App {
     icons: Receiver<(String, IconImage)>,
     asked: HashSet<String>,
     songs: Receiver<Option<Song>>,
-    player: Sender<Player>,
+    player: Sender<Option<Player>>,
     states: Receiver<State>,
     orders: Sender<Order>,
     pods: Receiver<Pods>,
@@ -147,6 +149,10 @@ struct App {
     inside: bool,
     dance: u32,
     ticks: u32,
+    /// Há títulos por atualizar.
+    stale: bool,
+    /// Segundos sem ninguém mexer na barra.
+    quiet: u32,
     cfg: Config,
 }
 
@@ -212,11 +218,16 @@ pub fn run(guard: Option<u32>) -> Result<End> {
         }
 
         let back = input.0 as isize;
-        let (jobs, icons) = icon_thread(back);
+        // Só o tamanho que se vai ver: um ícone de 256 px ocupa quatro vezes mais.
+        let side = if bar.largest_icon() <= 128.0 { 128 } else { 256 };
+        let (jobs, icons) = icon_thread(back, side);
         let (songs, player) = music_thread(back, cfg.show_music);
         let (orders, todo) = channel();
         let (tell, states) = channel();
-        std::thread::spawn(move || quick::run(todo, tell, || post(back, WM_NEWS)));
+        let again = orders.clone();
+        std::thread::spawn(move || quick::run(todo, again, tell, || post(back, WM_NEWS)));
+        // O estado de partida; daí em diante são os avisos do Windows.
+        let _ = orders.send(Order::Look);
         let (tell, pods) = channel();
         if cfg.show_airpods {
             std::thread::spawn(move || quick::airpods(tell, || post(back, WM_NEWS)));
@@ -251,6 +262,8 @@ pub fn run(guard: Option<u32>) -> Result<End> {
             inside: false,
             dance: 0,
             ticks: 0,
+            stale: false,
+            quiet: 0,
             cfg,
         };
         app.load.read();
@@ -317,13 +330,13 @@ fn post(h: isize, msg: u32) {
     }
 }
 
-fn icon_thread(back: isize) -> (Sender<IconJob>, Receiver<(String, IconImage)>) {
+fn icon_thread(back: isize, side: i32) -> (Sender<IconJob>, Receiver<(String, IconImage)>) {
     let (jobs, todo) = channel::<IconJob>();
     let (done, icons) = channel();
     std::thread::spawn(move || {
         let _com = platform::init_com();
         for j in todo {
-            let img = if j.key == START { platform::windows_logo() } else { platform::load_icon(&j.target, j.icon.as_deref()) };
+            let img = if j.key == START { platform::windows_logo() } else { platform::load_icon(&j.target, j.icon.as_deref(), side) };
             if let Some(img) = img {
                 if done.send((j.key, img)).is_err() {
                     return;
@@ -335,17 +348,23 @@ fn icon_thread(back: isize) -> (Sender<IconJob>, Receiver<(String, IconImage)>) 
     (jobs, icons)
 }
 
-fn music_thread(back: isize, on: bool) -> (Receiver<Option<Song>>, Sender<Player>) {
+/// `None` no canal dos pedidos: a música mudou, é preciso voltar a ler.
+fn music_thread(back: isize, on: bool) -> (Receiver<Option<Song>>, Sender<Option<Player>>) {
     let (news, songs) = channel();
-    let (player, orders) = channel::<Player>();
+    let (player, orders) = channel::<Option<Player>>();
+    let changed = player.clone();
     std::thread::spawn(move || {
         if !on {
             return;
         }
         let _com = platform::init_com_free();
         let Some(media) = platform::media() else { return };
+        let mut follow = platform::Follow::new(&media, move || {
+            let _ = changed.send(None);
+        });
         let mut last = None;
         loop {
+            follow.update(&media);
             let now = platform::song(&media);
             if now != last {
                 last = now.clone();
@@ -354,13 +373,21 @@ fn music_thread(back: isize, on: bool) -> (Receiver<Option<Song>>, Sender<Player
                 }
                 post(back, WM_NEWS);
             }
-            match orders.recv_timeout(Duration::from_millis(1000)) {
-                Ok(o) => {
-                    platform::control(&media, o);
-                    std::thread::sleep(Duration::from_millis(120));
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            // Dorme até haver um aviso. O minuto é só para o caso de se perder algum.
+            let mut next = match orders.recv_timeout(Duration::from_secs(60)) {
+                Ok(o) => Some(o),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
                 Err(_) => return,
+            };
+            // Ao mudar de faixa chegam vários avisos seguidos: lê-se uma vez.
+            if next == Some(None) {
+                std::thread::sleep(Duration::from_millis(80));
+            }
+            while let Some(o) = next {
+                if let Some(o) = o {
+                    platform::control(&media, o);
+                }
+                next = orders.try_recv().ok();
             }
         }
     });
@@ -388,6 +415,7 @@ impl App {
     fn handle(&mut self, e: Event) -> Result<Option<End>> {
         match e {
             Event::Move(x, y) => {
+                self.quiet = 0;
                 if !std::mem::replace(&mut self.inside, true) {
                     let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.input, dwHoverTime: 0 };
                     unsafe { TrackMouseEvent(&mut t)? };
@@ -455,7 +483,7 @@ impl App {
             Event::Timer(DANCE) => {
                 self.dance += 1;
                 self.bar.dance(self.dance)?;
-                if !self.bar.dancing() {
+                if !self.bar.dancing() || self.away {
                     unsafe {
                         let _ = KillTimer(Some(self.input), DANCE);
                     }
@@ -464,13 +492,14 @@ impl App {
             Event::Timer(LIGHTS) => self.track()?,
             Event::Timer(_) => return self.second(),
             Event::News => {
+                self.quiet = 0;
                 while let Ok((key, img)) = self.icons.try_recv() {
                     self.bar.set_picture(&key, img)?;
                 }
                 while let Ok(s) = self.songs.try_recv() {
                     self.bar.set_song(s)?;
                     if self.bar.dancing() {
-                        unsafe { SetTimer(Some(self.input), DANCE, 240, None) };
+                        unsafe { SetTimer(Some(self.input), DANCE, 420, None) };
                     }
                 }
                 while let Ok(s) = self.states.try_recv() {
@@ -489,6 +518,12 @@ impl App {
                 }
                 if what == FLASH {
                     self.bar.set_wants(h)?;
+                }
+                // Só mudou um título ou ícone: há apps que o fazem sem parar, por
+                // isso fica para a próxima volta do relógio.
+                if what == REDRAW {
+                    self.stale = true;
+                    return Ok(None);
                 }
                 self.step_aside();
                 self.refresh()?;
@@ -532,7 +567,15 @@ impl App {
             let l = self.load.read();
             self.bar.set_load(l)?;
         }
-        self.refresh()?;
+        // As janelas novas avisam sozinhas; isto apanha só o que escapar.
+        if std::mem::take(&mut self.stale) || self.ticks % 5 == 0 {
+            self.refresh()?;
+        }
+        // Sossegada: devolve a memória que só serve para desenhar depressa.
+        self.quiet += 1;
+        if self.quiet == 5 {
+            self.bar.trim();
+        }
         Ok(None)
     }
 
@@ -621,6 +664,9 @@ impl App {
             unsafe {
                 let _ = ShowWindow(self.show, cmd);
                 let _ = ShowWindow(self.input, cmd);
+                if !away && self.bar.dancing() {
+                    SetTimer(Some(self.input), DANCE, 420, None);
+                }
             }
         }
     }
@@ -718,7 +764,7 @@ impl App {
             }
             Action::Load => platform::launch("taskmgr.exe"),
             Action::Music(k) => {
-                let _ = self.player.send(k.into());
+                let _ = self.player.send(Some(k.into()));
             }
             Action::Control => self.panel(!self.bar.panel_open())?,
             Action::Order(o) => {

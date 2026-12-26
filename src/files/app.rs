@@ -437,7 +437,7 @@ fn picture_key(e: &Entry) -> String {
     if own_picture(e) { e.path.clone() } else { format!("*.{}", list::extension(&e.name)) }
 }
 
-fn picture_thread(jobs: Receiver<(String, String, bool)>, tell: Sender<News>, back: isize) {
+fn picture_thread(jobs: Receiver<(String, String, bool)>, tell: Sender<News>, back: isize, side: i32) {
     let _com = platform::init_com();
     let mut todo: Vec<(String, String, bool)> = vec![];
     loop {
@@ -451,7 +451,7 @@ fn picture_thread(jobs: Receiver<(String, String, bool)>, tell: Sender<News>, ba
         // Primeiro os pedidos mais recentes: são os que estão à vista.
         let Some((key, path, own)) = todo.pop() else { continue };
         let flags = if own { SIIGBF_RESIZETOFIT } else { SIIGBF_ICONONLY };
-        if let Some(img) = platform::shell_image_at(&path, flags, 128) {
+        if let Some(img) = platform::shell_image_at(&path, flags, side) {
             if tell.send(News::Picture(key, img)).is_err() {
                 return;
             }
@@ -489,8 +489,10 @@ impl App {
         }
         let (tell, news) = channel();
         let (jobs, todo) = channel();
+        // Só o tamanho que se vai ver.
+        let pixels = (PIC * k).ceil() as i32;
         let (t, back) = (tell.clone(), h.0 as isize);
-        std::thread::spawn(move || picture_thread(todo, t, back));
+        std::thread::spawn(move || picture_thread(todo, t, back, pixels));
         Ok(App {
             h,
             gfx,
@@ -1302,6 +1304,7 @@ impl App {
                 if (t.goal - t.scroll).abs() < 0.5 {
                     t.scroll = t.goal;
                     unsafe { KillTimer(Some(self.h), GLIDE)? };
+                    self.gfx.trim();
                 }
             }
         }
@@ -1315,9 +1318,13 @@ impl App {
             match n {
                 News::Picture(key, i) => {
                     // Um limite, para a memória não crescer sem fim.
-                    if self.pictures.len() > 800 {
-                        self.pictures.clear();
-                        self.asked.clear();
+                    if self.pictures.len() > 500 {
+                        // Ficam as que estão perto do que se vê; as outras voltam a pedir-se.
+                        let t = self.t();
+                        let seen = (t.scroll / self.total().max(1.0) * t.shown.len() as f32) as usize;
+                        let here: HashSet<String> = t.shown.iter().skip(seen.saturating_sub(150)).take(400).map(picture_key).collect();
+                        self.pictures.retain(|k, _| here.contains(k));
+                        self.asked.retain(|k| here.contains(k));
                     }
                     self.pictures.insert(key, Bitmap::new(i.width as u32, i.height as u32, i.bgra));
                     if seen == Fresh::Nothing {

@@ -634,11 +634,57 @@ pub fn song(media: &Media) -> Option<Song> {
     let playing = s.GetPlaybackInfo().ok()?.PlaybackStatus().ok()? == Status::Playing;
     (!title.is_empty()).then(|| Song { title, artist: p.Artist().map(|a| a.to_string()).unwrap_or_default(), playing })
 }
+/// A sessão que se está a seguir e as inscrições nos avisos dela.
+type Followed = (windows::Media::Control::GlobalSystemMediaTransportControlsSession, i64, i64);
+
+/// Pede ao Windows que chame `wake` quando a música mudar, em vez de lhe
+/// perguntar de segundo a segundo.
+pub struct Follow {
+    wake: std::sync::Arc<dyn Fn() + Send + Sync>,
+    now: Option<Followed>,
+}
+impl Follow {
+    pub fn new(media: &Media, wake: impl Fn() + Send + Sync + 'static) -> Follow {
+        let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(wake);
+        let w = wake.clone();
+        let _ = media.CurrentSessionChanged(&windows::Foundation::TypedEventHandler::new(move |_, _| {
+            w();
+            Ok(())
+        }));
+        Follow { wake, now: None }
+    }
+    /// Passa a seguir a app que está a tocar agora.
+    pub fn update(&mut self, media: &Media) {
+        use windows::Foundation::TypedEventHandler;
+        let s = media.GetCurrentSession().ok();
+        if s.as_ref() == self.now.as_ref().map(|n| &n.0) {
+            return;
+        }
+        if let Some((old, a, b)) = self.now.take() {
+            let _ = old.RemoveMediaPropertiesChanged(a);
+            let _ = old.RemovePlaybackInfoChanged(b);
+        }
+        let Some(s) = s else { return };
+        let (w, v) = (self.wake.clone(), self.wake.clone());
+        let a = s.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
+            w();
+            Ok(())
+        }));
+        let b = s.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
+            v();
+            Ok(())
+        }));
+        if let (Ok(a), Ok(b)) = (a, b) {
+            self.now = Some((s, a, b));
+        }
+    }
+}
+
 pub fn media() -> Option<Media> {
     Media::RequestAsync().ok()?.join().ok()
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Player {
     Toggle,
     Next,
@@ -678,24 +724,24 @@ pub fn init_com_free() -> ComGuard {
     ComGuard(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
 }
 
-/// Ícone real de um destino da barra (256 px), ou `None` se não houver.
+/// Ícone real de um destino da barra, com `side` píxeis, ou `None` se não houver.
 ///
 /// `custom` é o campo `icon` da config: .png, .ico, .exe ou `shell:AppsFolder\…`.
 /// Só lê ícones através do shell do Windows, como o Explorador faz: não abre
 /// processos, não usa hooks nem injeção.
-pub fn load_icon(target: &str, custom: Option<&str>) -> Option<crate::icons::IconImage> {
+pub fn load_icon(target: &str, custom: Option<&str>, side: i32) -> Option<crate::icons::IconImage> {
     use windows::Win32::UI::Shell::{SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT};
 
     if let Some(path) = custom.filter(|p| !p.is_empty()) {
         // Sem ICONONLY, para um .png mostrar a imagem e não o ícone do tipo.
-        let img = shell_image(path, SIIGBF_RESIZETOFIT).or_else(|| file_icon(path, 0));
+        let img = shell_image_at(path, SIIGBF_RESIZETOFIT, side).or_else(|| file_icon(path, 0, side));
         if img.is_some() {
             return img;
         }
     }
     icon_sources(target)
         .iter()
-        .find_map(|s| shell_image(s, SIIGBF_ICONONLY).or_else(|| file_icon(s, 0)))
+        .find_map(|s| shell_image_at(s, SIIGBF_ICONONLY, side).or_else(|| file_icon(s, 0, side)))
 }
 
 /// O logótipo do Windows, tirado do próprio Windows: o ícone 36 da biblioteca
@@ -703,7 +749,7 @@ pub fn load_icon(target: &str, custom: Option<&str>) -> Option<crate::icons::Ico
 pub fn windows_logo() -> Option<crate::icons::IconImage> {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     // Negativo: é o número do ícone, e não a posição na lista.
-    crate::icons::windows_mark(&file_icon(&format!(r"{root}\System32\imageres.dll"), -36)?)
+    crate::icons::windows_mark(&file_icon(&format!(r"{root}\System32\imageres.dll"), -36, 256)?)
 }
 
 /// Sítios onde procurar o ícone de `target`, do mais certo para o menos.
@@ -838,7 +884,7 @@ pub fn shell_image_at(
 }
 
 /// Segunda via, se o shell falhar: o ícone guardado dentro do .exe ou .ico.
-fn file_icon(path: &str, index: i32) -> Option<crate::icons::IconImage> {
+fn file_icon(path: &str, index: i32, side: i32) -> Option<crate::icons::IconImage> {
 
     use windows::Win32::Foundation::S_OK;
     use windows::Win32::Graphics::Gdi::DeleteObject;
@@ -848,7 +894,7 @@ fn file_icon(path: &str, index: i32) -> Option<crate::icons::IconImage> {
     unsafe {
         let mut icon = HICON::default();
         // S_FALSE quer dizer "ficheiro sem ícone", por isso só serve S_OK.
-        let hr = SHDefExtractIconW(&HSTRING::from(path), index, 0, Some(&mut icon), None, 256);
+        let hr = SHDefExtractIconW(&HSTRING::from(path), index, 0, Some(&mut icon), None, side as u32);
         if hr != S_OK || icon.is_invalid() {
             return None;
         }

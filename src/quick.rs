@@ -6,7 +6,7 @@ use crate::pods::{self, Pods};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use windows::core::{Ref, Result, HSTRING};
+use windows::core::{implement, Ref, Result, HSTRING};
 use windows::Devices::Bluetooth::Advertisement::{
     BluetoothLEAdvertisementReceivedEventArgs, BluetoothLEAdvertisementWatcher, BluetoothLEManufacturerData,
 };
@@ -21,8 +21,8 @@ use windows::Win32::Devices::Display::{
 };
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
-use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::{eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
+use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl};
+use windows::Win32::Media::Audio::{AUDIO_VOLUME_NOTIFICATION_DATA, eMultimedia, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 use windows::Win32::System::WinRT::IBufferByteAccess;
 
@@ -46,6 +46,37 @@ pub enum Order {
     Volume(f32),
     Mute,
     Brightness(f32),
+    /// O Windows avisou que o volume mudou.
+    Heard,
+}
+
+/// A saída de som, com um pedido para ser avisado quando o volume mudar.
+struct Speaker {
+    volume: IAudioEndpointVolume,
+    callback: IAudioEndpointVolumeCallback,
+}
+impl Speaker {
+    fn new(tell: &Sender<Order>) -> Option<Speaker> {
+        let volume = volume().ok()?;
+        let callback: IAudioEndpointVolumeCallback = Ears(tell.clone()).into();
+        unsafe { volume.RegisterControlChangeNotify(&callback).ok()? };
+        Some(Speaker { volume, callback })
+    }
+}
+impl Drop for Speaker {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.volume.UnregisterControlChangeNotify(&self.callback);
+        }
+    }
+}
+#[implement(IAudioEndpointVolumeCallback)]
+struct Ears(Sender<Order>);
+impl IAudioEndpointVolumeCallback_Impl for Ears_Impl {
+    fn OnNotify(&self, _: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> Result<()> {
+        let _ = self.0.send(Order::Heard);
+        Ok(())
+    }
 }
 
 fn volume() -> Result<IAudioEndpointVolume> {
@@ -90,8 +121,8 @@ fn flip(r: &Option<Radio>) {
     }
 }
 
-fn sound(s: &mut State) {
-    if let Ok(v) = volume() {
+fn sound(s: &mut State, speaker: &Option<Speaker>) {
+    if let Some(v) = speaker.as_ref().map(|v| &v.volume) {
         unsafe {
             s.volume = v.GetMasterVolumeLevelScalar().unwrap_or(s.volume);
             s.muted = v.GetMute().is_ok_and(|m| m.as_bool());
@@ -99,30 +130,39 @@ fn sound(s: &mut State) {
     }
 }
 
-/// Atende os pedidos do painel e vai espreitando o volume, que muda por fora.
-pub fn run(orders: Receiver<Order>, news: Sender<State>, wake: impl Fn()) {
+/// Atende os pedidos do painel e os avisos de volume. Entre eles, dorme.
+pub fn run(orders: Receiver<Order>, back: Sender<Order>, news: Sender<State>, wake: impl Fn()) {
     let _com = platform::init_com_free();
     let _ = Radio::RequestAccessAsync().map(|a| a.join());
     let (mut wifi, mut blue) = (None, None);
     let mut range = None;
+    let mut speaker = Speaker::new(&back);
     let mut s = State::default();
     let mut last = None;
     loop {
-        let mut todo = match orders.recv_timeout(Duration::from_secs(2)) {
+        let mut todo = match orders.recv_timeout(Duration::from_secs(30)) {
             Ok(o) => vec![o],
-            Err(RecvTimeoutError::Timeout) => vec![],
+            Err(RecvTimeoutError::Timeout) => {
+                // Pode ter mudado a saída de som (auscultadores, HDMI).
+                speaker = None;
+                speaker = speaker.or_else(|| Speaker::new(&back));
+                vec![]
+            }
             Err(RecvTimeoutError::Disconnected) => return,
         };
         // Ao arrastar um regulador chegam muitos: do mesmo tipo só conta o último.
         while let Ok(o) = orders.try_recv() {
-            if todo.last().is_some_and(|l| std::mem::discriminant(l) == std::mem::discriminant(&o)) && matches!(o, Order::Volume(_) | Order::Brightness(_)) {
+            if todo.last().is_some_and(|l| std::mem::discriminant(l) == std::mem::discriminant(&o)) && matches!(o, Order::Volume(_) | Order::Brightness(_) | Order::Heard) {
                 todo.pop();
             }
             todo.push(o);
         }
         for o in todo {
             match o {
+                Order::Heard => {}
                 Order::Look => {
+                    speaker = None;
+                    speaker = speaker.or_else(|| Speaker::new(&back));
                     (wifi, blue) = (radio(RadioKind::WiFi), radio(RadioKind::Bluetooth));
                     s.network = NetworkInformation::GetInternetConnectionProfile().and_then(|p| p.ProfileName()).map(|n| n.to_string()).unwrap_or_default();
                     range = brightness();
@@ -131,7 +171,7 @@ pub fn run(orders: Receiver<Order>, news: Sender<State>, wake: impl Fn()) {
                 Order::Wifi => flip(&wifi),
                 Order::Bluetooth => flip(&blue),
                 Order::Volume(v) => {
-                    if let Ok(e) = volume() {
+                    if let Some(e) = speaker.as_ref().map(|s| &s.volume) {
                         unsafe {
                             let _ = e.SetMasterVolumeLevelScalar(v, std::ptr::null());
                             let _ = e.SetMute(false, std::ptr::null());
@@ -139,7 +179,7 @@ pub fn run(orders: Receiver<Order>, news: Sender<State>, wake: impl Fn()) {
                     }
                 }
                 Order::Mute => {
-                    if let Ok(e) = volume() {
+                    if let Some(e) = speaker.as_ref().map(|s| &s.volume) {
                         unsafe {
                             let now = e.GetMute().is_ok_and(|m| m.as_bool());
                             let _ = e.SetMute(!now, std::ptr::null());
@@ -159,7 +199,7 @@ pub fn run(orders: Receiver<Order>, news: Sender<State>, wake: impl Fn()) {
             }
         }
         (s.wifi, s.bluetooth) = (is_on(&wifi), is_on(&blue));
-        sound(&mut s);
+        sound(&mut s, &speaker);
         if last.as_ref() != Some(&s) {
             last = Some(s.clone());
             if news.send(s.clone()).is_err() {
