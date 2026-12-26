@@ -40,6 +40,8 @@ pub fn file_name(path: &str) -> String {
 pub const FILES: &str = "nimbo:ficheiros";
 /// "Este PC", como argumento do nosso explorador.
 pub const THIS_PC: &str = "nimbo:pc";
+/// O nosso explorador foi aberto no lugar do do Windows.
+pub const REPLACING: &str = "nimbo:troca";
 
 /// Executáveis que respondem por um destino.
 pub fn exes_of(target: &str, args: &str) -> Vec<String> {

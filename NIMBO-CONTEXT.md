@@ -40,15 +40,15 @@ reescrita sobre o compositor do Windows (Windows.UI.Composition).
   esquerda (pedido). Barra lateral, abas, caminho clicável, procura nas subpastas, ícones e
   lista. Com `replace_explorer`, quando o do Windows abre uma pasta (Win+E,
   outras apps) a Nimbo abre o dela no mesmo sítio e fecha-o, sem hooks
-  (`platform::take_over`). O menu do botão direito, copiar, apagar e arrastar são os do Windows.
+  (`platform::take_over`; diário em `%LOCALAPPDATA%\nimbo\explorador.txt`). O menu do botão direito, copiar, apagar e arrastar são os do Windows.
 - **Botões do Mac nas janelas** (`mac_buttons`, desligados por omissão: o Ruben
   preferiu os do Windows, porque no Discord ficavam mal): desenhados por cima dos do
   Windows na janela da frente (`App::track`), com a cor lida da barra de título.
   Só onde a janela confirma que os botões são os do Windows (`caption_buttons`) e
   a cor é lisa; no Discord, por exemplo, ficam os dele.
   Escondem-se enquanto ela se mexe. Exceções em `mac_buttons_skip`.
-- O botão Iniciar da dock tem o logótipo do Windows (ícone do `winver.exe`); o N
-  da Nimbo fica na barra de menus.
+- Falta: o Ruben quer o logótipo do Windows no botão Iniciar da dock. O ícone do
+  `winver.exe` é genérico, não serve.
 - Apps fixas + fixadas na taskbar + abertas, com ícones reais e indicador.
 - Clique: abre, traz para a frente ou minimiza. Meio: nova janela. Direito: menu.
 

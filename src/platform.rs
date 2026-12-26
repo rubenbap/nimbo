@@ -311,6 +311,7 @@ fn explorer_folder(h: isize) -> Folder {
 /// Troca uma janela do Explorador do Windows, acabada de abrir, pela nossa na
 /// mesma pasta. Sem hooks: pergunta-lhe onde está e pede-lhe para fechar.
 pub fn take_over(h: isize) {
+    note(&format!("janela do Windows {h:x} apareceu"));
     use std::sync::Mutex;
     use std::time::Instant;
     /// A última pasta que se abriu, e quando.
@@ -318,7 +319,7 @@ pub fn take_over(h: isize) {
     let Some(ours) = files_exe() else { return };
     for _ in 0..25 {
         match explorer_folder(h) {
-            Folder::Special => return,
+            Folder::Special => return note(&format!("{h:x}: pasta especial, fica a do Windows")),
             Folder::At(dir, picked) => {
                 // O Windows às vezes cria duas janelas para o mesmo pedido.
                 let again = LAST.lock().is_ok_and(|mut l| {
@@ -327,11 +328,12 @@ pub fn take_over(h: isize) {
                     *l = Some((dir.clone(), now));
                     twice
                 });
+                note(&format!("{h:x}: pasta \"{dir}\"{}", if again { ", repetida" } else { "" }));
                 if again {
                     return close_for_good(h);
                 }
                 let mut c = std::process::Command::new(&ours);
-                c.arg(if dir.is_empty() { model::THIS_PC } else { &dir }).args(picked);
+                c.arg(if dir.is_empty() { model::THIS_PC } else { &dir }).arg(picked.unwrap_or_default()).arg(model::REPLACING);
                 // Só fecha a outra se a nossa tiver mesmo aberto.
                 if c.spawn().is_ok() {
                     std::thread::sleep(std::time::Duration::from_millis(250));
@@ -348,9 +350,24 @@ fn close_for_good(h: isize) {
     for _ in 0..8 {
         close(&[h]);
         std::thread::sleep(std::time::Duration::from_millis(300));
-        if !exists(h) {
-            return;
+        if !exists(h) || !unsafe { IsWindowVisible(HWND(h as _)).as_bool() } {
+            return note(&format!("{h:x}: fechada"));
         }
+    }
+    note(&format!("{h:x}: não quis fechar"));
+}
+
+/// Um pequeno diário das trocas de janela, para se perceber o que corre mal.
+pub fn note(what: &str) {
+    use std::io::Write;
+    use windows::Win32::System::SystemInformation::GetLocalTime;
+    let Some(path) = dirs::data_local_dir().map(|d| d.join("nimbo").join("explorador.txt")) else { return };
+    // Recomeça quando passa de uns 60 KB.
+    let big = std::fs::metadata(&path).is_ok_and(|m| m.len() > 60_000);
+    let _ = path.parent().map(std::fs::create_dir_all);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).write(true).append(!big).truncate(big).open(path) {
+        let t = unsafe { GetLocalTime() };
+        let _ = writeln!(f, "{:02}:{:02}:{:02}.{:03} [{}] {what}", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, std::process::id());
     }
 }
 pub fn exists(h: isize) -> bool {

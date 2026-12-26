@@ -4,7 +4,7 @@
 //! recebe o rato é invisível e tem a forma da dock e da barra de menus, para que tudo o
 //! resto continue clicável por baixo.
 
-use crate::bar::{Action, Bar, Do, Menu, START, TOP};
+use crate::bar::{Action, Bar, Do, Menu, TOP};
 use crate::config::Config;
 use crate::icons::IconImage;
 use crate::model::{self, Pin};
@@ -14,7 +14,7 @@ use crate::quick::{self, Order, State};
 use crate::taskbar;
 use smooth_compose::Gfx;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 use windows::core::{w, Interface, Result, BOOL};
@@ -128,8 +128,8 @@ struct App {
     states: Receiver<State>,
     orders: Sender<Order>,
     pods: Receiver<Pods>,
-    /// Janelas do Explorador do Windows já vistas.
-    explorers: HashSet<isize>,
+    /// Janelas do Explorador do Windows já vistas, e quando pela última vez.
+    explorers: HashMap<isize, Instant>,
     /// Até quando deixar abrir o do Windows, a pedido.
     spare: Option<Instant>,
     /// Moldura da janela da frente, há quantas voltas está parada e os botões dela.
@@ -234,7 +234,7 @@ pub fn run(guard: Option<u32>) -> Result<End> {
             states,
             orders,
             pods,
-            explorers: HashSet::new(),
+            explorers: HashMap::new(),
             spare: None,
             caption: None,
             buttons: None,
@@ -247,10 +247,8 @@ pub fn run(guard: Option<u32>) -> Result<End> {
             cfg,
         };
         app.load.read();
-        // O botão Iniciar leva o logótipo do Windows, tirado do próprio Windows.
-        let _ = app.jobs.send(IconJob { key: START.into(), target: "winver.exe".into(), icon: None });
         // As que já estavam abertas ficam como estão.
-        app.explorers = app.windows.list().iter().filter(|w| is_explorer(w)).map(|w| w.hwnd).collect();
+        app.explorers = app.windows.list().iter().filter(|w| is_explorer(w)).map(|w| (w.hwnd, Instant::now())).collect();
         app.refresh()?;
         app.bar.layout()?;
 
@@ -517,10 +515,12 @@ impl App {
     fn refresh(&mut self) -> Result<()> {
         let wins = self.windows.list();
         if self.cfg.replace_explorer {
-            // Só esquece as que fecharam mesmo: ao abrir, saem e voltam à lista.
-            self.explorers.retain(|h| platform::exists(*h));
+            // Ao abrir, saem e voltam à lista por instantes. Mas o Windows também
+            // guarda janelas fechadas para as reutilizar: ao fim de 2 s, é outra.
+            let now = Instant::now();
+            self.explorers.retain(|h, seen| platform::exists(*h) && now.duration_since(*seen).as_secs() < 2);
             for w in wins.iter().filter(|w| is_explorer(w)) {
-                if self.explorers.insert(w.hwnd) && self.spare.take().is_none_or(|t| Instant::now() > t) {
+                if self.explorers.insert(w.hwnd, now).is_none() && self.spare.take().is_none_or(|t| Instant::now() > t) {
                     let h = w.hwnd;
                     std::thread::spawn(move || {
                         let _com = platform::init_com();
