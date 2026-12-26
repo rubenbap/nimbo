@@ -90,7 +90,8 @@ pub fn plain(px: &[u8]) -> Option<u32> {
     let all: Vec<[i32; 3]> = px.chunks_exact(4).map(|p| [p[2] as i32, p[1] as i32, p[0] as i32]).collect();
     let near = |a: &[i32; 3], b: &[i32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 4);
     let count = |c: &[i32; 3]| all.iter().filter(|o| near(c, o)).count();
-    let best = all.iter().max_by_key(|c| count(c))?;
+    // Entre tons quase iguais, ganha o que aparece mais vezes.
+    let best = all.iter().max_by_key(|c| (count(c), all.iter().filter(|o| o == c).count()))?;
     (count(best) * 4 >= all.len() * 3).then(|| (best[0] << 16 | best[1] << 8 | best[2]) as u32)
 }
 

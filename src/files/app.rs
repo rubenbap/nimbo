@@ -40,6 +40,8 @@ const BAR: f32 = 52.0;
 const TABS: f32 = 34.0;
 const FOOT: f32 = 26.0;
 const HEAD: f32 = 28.0;
+/// A caixa de procura, no topo da barra lateral.
+const SEARCH: Rect = rect(10.0, 11.0, SIDE - 20.0, 30.0);
 const ROW: f32 = 28.0;
 const CELL: (f32, f32) = (112.0, 124.0);
 const PIC: f32 = 64.0;
@@ -192,8 +194,9 @@ struct App {
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     static QUEUE: RefCell<VecDeque<Event>> = const { RefCell::new(VecDeque::new()) };
-    /// Para responder ao Windows que zona é barra de título: escala e zonas clicáveis.
-    static TITLE: RefCell<(f32, Vec<Rect>)> = const { RefCell::new((1.0, vec![])) };
+    /// Para responder ao Windows que zona é barra de título: escala, zonas
+    /// clicáveis e o botão de maximizar.
+    static TITLE: RefCell<(f32, Vec<Rect>, Rect)> = const { RefCell::new((1.0, vec![], rect(0.0, 0.0, 0.0, 0.0))) };
 }
 
 fn text(size: f32, weight: u16, align: Align, color: Color) -> TextStyle {
@@ -249,6 +252,25 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             return LRESULT(0);
         }
         WM_NCACTIVATE => return LRESULT(1),
+        // O botão de maximizar conta como moldura: os cliques chegam por aqui.
+        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if wp.0 as u32 == HTMAXBUTTON => return LRESULT(0),
+        WM_NCLBUTTONUP if wp.0 as u32 == HTMAXBUTTON => {
+            unsafe {
+                let _ = ShowWindow(h, if IsZoomed(h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
+            }
+            return LRESULT(0);
+        }
+        WM_NCMOUSEMOVE => {
+            let mut p = POINT { x: lp.0 as i16 as i32, y: (lp.0 >> 16) as i16 as i32 };
+            let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE | TME_NONCLIENT, hwndTrack: h, dwHoverTime: 0 };
+            unsafe {
+                let _ = ScreenToClient(h, &mut p);
+                let _ = TrackMouseEvent(&mut t);
+            }
+            dispatch(Event::Move(p.x as f32, p.y as f32));
+            return unsafe { DefWindowProcW(h, msg, wp, lp) };
+        }
+        WM_NCMOUSELEAVE => Event::Leave,
         WM_ERASEBKGND => return LRESULT(1),
         WM_PAINT => {
             unsafe {
@@ -300,7 +322,7 @@ unsafe fn hit(h: HWND, lp: LPARAM) -> u32 {
         let _ = ScreenToClient(h, &mut p);
         let _ = GetClientRect(h, &mut r);
     }
-    TITLE.with_borrow(|(k, busy)| {
+    TITLE.with_borrow(|(k, busy, max)| {
         let edge = (6.0 * k) as i32;
         if !unsafe { IsZoomed(h).as_bool() } {
             let (l, t, rr, b) = (p.x < edge, p.y < edge, p.x >= r.right - edge, p.y >= r.bottom - edge);
@@ -317,7 +339,10 @@ unsafe fn hit(h: HWND, lp: LPARAM) -> u32 {
             }
         }
         let (x, y) = (p.x as f32 / k, p.y as f32 / k);
-        if y < BAR && !busy.iter().any(|r| r.contains(x, y)) {
+        if max.contains(x, y) {
+            // Com esta resposta, o Windows mostra as disposições de encaixe.
+            HTMAXBUTTON
+        } else if y < BAR && !busy.iter().any(|r| r.contains(x, y)) {
             HTCAPTION
         } else {
             HTCLIENT
@@ -863,8 +888,13 @@ impl App {
         self.paint_bar()?;
         self.paint_body()?;
         let busy = self.spots.iter().filter(|s| s.0.y < BAR).map(|s| s.0).collect();
-        TITLE.set((self.k, busy));
+        TITLE.set((self.k, busy, self.caption(1)));
         Ok(())
+    }
+
+    /// Os botões da janela, à direita como no Windows: 0 minimiza, 1 maximiza, 2 fecha.
+    fn caption(&self, i: usize) -> Rect {
+        rect(self.size.0 - 46.0 * (3 - i) as f32, 0.0, 46.0, 34.0)
     }
 
     fn put(&self, l: &Layer, x: f32, y: f32) -> Result<()> {
@@ -873,10 +903,7 @@ impl App {
 
     fn paint_side(&mut self) -> Result<()> {
         let (p, h) = (self.colors, self.size.1);
-        // Botões da janela, à esquerda como no Mac.
-        for (i, s) in [Spot::Close, Spot::Minimize, Spot::Maximize].into_iter().enumerate() {
-            self.spots.push((rect(14.0 + 21.0 * i as f32, 16.0, 20.0, 20.0), s));
-        }
+        self.spots.push((SEARCH, Spot::Search));
         let drives = self.places.iter().position(|q| q.glyph == '\u{EDA2}' || q.path.is_empty()).unwrap_or(0);
         let mut y = BAR + 6.0;
         let mut rows = vec![];
@@ -891,14 +918,16 @@ impl App {
             y += 29.0;
         }
         let (hot, now) = (self.hot.clone(), self.t().path.clone());
-        let lights = matches!(hot, Some(Spot::Close | Spot::Minimize | Spot::Maximize));
         self.side.paint(SIDE, h, self.k, |d| {
-            for (i, (col, glyph)) in [(0xff5f57, '\u{E8BB}'), (0xfebc2e, '\u{E921}'), (0x28c840, '\u{E922}')].into_iter().enumerate() {
-                let x = 24.0 + 21.0 * i as f32;
-                d.circle(x, 26.0, 6.5, rgb(col));
-                if lights {
-                    d.icon(glyph, rect(x - 7.0, 19.0, 14.0, 14.0), 6.5, Color::BLACK.alpha(0.65));
-                }
+            let search = &self.tabs[self.tab].search;
+            if self.focus == Focus::Search {
+                field(d, search, SEARCH, 13.0, &p);
+            } else {
+                d.fill(SEARCH, 8.0, p.track);
+                let shown = search.text();
+                let (words, col) = if shown.is_empty() { ("Procurar".to_owned(), p.faint) } else { (shown, p.text) };
+                d.icon('\u{E721}', rect(SEARCH.x + 4.0, SEARCH.y, 24.0, SEARCH.h), 12.0, p.dim);
+                d.text(&words, rect(SEARCH.x + 30.0, SEARCH.y, SEARCH.w - 36.0, SEARCH.h), text(13.0, 400, Align::Left, col));
             }
             for (y, row) in &rows {
                 match row {
@@ -925,13 +954,11 @@ impl App {
         let wide = |t: &str, s, w| sh.measure(t, s, w, None).0.ceil();
         let x0 = SIDE;
         let mut spots: Vec<(Rect, Spot)> = vec![(rect(x0 + 10.0, 11.0, 30.0, 30.0), Spot::Back), (rect(x0 + 42.0, 11.0, 30.0, 30.0), Spot::Forward)];
-        let search = rect(self.size.0 - 206.0, 11.0, 194.0, 30.0);
-        let list = rect(search.x - 40.0, 11.0, 30.0, 30.0);
-        let icons = rect(list.x - 31.0, 11.0, 30.0, 30.0);
-        spots.extend([(search, Spot::Search), (list, Spot::List), (icons, Spot::Icons)]);
+        spots.extend([(rect(x0 + 84.0, 11.0, 30.0, 30.0), Spot::Icons), (rect(x0 + 115.0, 11.0, 30.0, 30.0), Spot::List)]);
+        spots.extend([Spot::Minimize, Spot::Maximize, Spot::Close].into_iter().enumerate().map(|(i, s)| (self.caption(i), s)));
 
         // O caminho: se não couber, somem os primeiros pedaços.
-        let path = rect(x0 + 82.0, 11.0, (icons.x - x0 - 82.0 - 14.0).max(60.0), 30.0);
+        let path = self.path_box();
         let mut crumbs = list::crumbs(&self.t().path);
         let width = |c: &[(String, String)]| c.iter().map(|c| wide(&c.0, 13.0, 600) + 28.0).sum::<f32>();
         while crumbs.len() > 1 && width(&crumbs) > path.w - 24.0 {
@@ -963,6 +990,7 @@ impl App {
 
         let hot = self.hot.clone();
         let t = self.t();
+        let full = unsafe { IsZoomed(self.h).as_bool() };
         let local = |r: Rect| r.offset(-x0, 0.0);
         self.bar.paint(w, h, self.k, |d| {
             // O fundo opaco da zona dos ficheiros começa logo aqui em cima.
@@ -981,6 +1009,20 @@ impl App {
                     Spot::Icons => button(d, r, '\u{F0E2}', s, self.icons, true),
                     Spot::List => button(d, r, '\u{E8FD}', s, !self.icons, true),
                     Spot::NewTab => button(d, r, '\u{E710}', s, false, true),
+                    Spot::Minimize | Spot::Maximize | Spot::Close => {
+                        let lit = hot.as_ref() == Some(s);
+                        let red = lit && *s == Spot::Close;
+                        if lit {
+                            d.fill(r, 0.0, if red { rgb(0xc42b1c) } else { p.track });
+                        }
+                        let g = match s {
+                            Spot::Minimize => '\u{E921}',
+                            Spot::Maximize if full => '\u{E923}',
+                            Spot::Maximize => '\u{E922}',
+                            _ => '\u{E8BB}',
+                        };
+                        d.icon(g, r, 10.0, if red { Color::WHITE } else { p.text });
+                    }
                     _ => {}
                 }
             }
@@ -998,16 +1040,6 @@ impl App {
                         d.icon('\u{E76C}', rect(r.right(), r.y, 16.0, r.h), 8.0, p.faint);
                     }
                 }
-            }
-            let s = local(search);
-            if self.focus == Focus::Search {
-                field(d, &t.search, s, 13.0, &p);
-            } else {
-                d.fill(s, 8.0, p.track);
-                let shown = t.search.text();
-                let (words, col) = if shown.is_empty() { ("Procurar".to_owned(), p.faint) } else { (shown, p.text) };
-                d.icon('\u{E721}', rect(s.x + 4.0, s.y, 24.0, s.h), 12.0, p.dim);
-                d.text(&words, rect(s.x + 30.0, s.y, s.w - 36.0, s.h), text(13.0, 400, Align::Left, col));
             }
             for (i, r) in tabs.iter().enumerate() {
                 let r = local(*r);
@@ -1381,14 +1413,18 @@ impl App {
     fn text_box(&self) -> Option<(Rect, f32)> {
         match &self.focus {
             Focus::Files => None,
-            Focus::Search => Some((rect(self.size.0 - 206.0, 11.0, 194.0, 30.0), 13.0)),
-            Focus::Path(_) => Some((rect(SIDE + 82.0, 11.0, (self.size.0 - 277.0 - SIDE - 96.0).max(60.0), 30.0), 13.0)),
+            Focus::Search => Some((SEARCH, 13.0)),
+            Focus::Path(_) => Some((self.path_box(), 13.0)),
             Focus::Rename(i, _) => {
                 let a = self.area();
                 let r = self.place(*i).offset(a.x, a.y - self.t().scroll);
                 Some(if self.icons { (rect(r.x + 2.0, r.y + PIC + 11.0, r.w - 4.0, 24.0), 12.0) } else { (rect(r.x + 30.0, r.y + 2.0, (a.w - 440.0).max(160.0) - 34.0, r.h - 4.0), 13.0) })
             }
         }
+    }
+    fn path_box(&self) -> Rect {
+        let x = SIDE + 156.0;
+        rect(x, 11.0, (self.caption(0).x - 14.0 - x).max(60.0), 30.0)
     }
     fn field(&mut self) -> Option<&mut Field> {
         match &mut self.focus {
