@@ -31,7 +31,7 @@ reescrita sobre o compositor do Windows (Windows.UI.Composition).
   Direita: música, processador, memória, rede, volume, Control Center, data.
   Os menus são de vidro, desenhados pela Nimbo.
 - **Em baixo, só a dock**, com a ampliação do macOS: os ícones vizinhos
-  afastam-se. Sem fundo por omissão (`dock_background`). A conta é feita pelo compositor (`Bar::spread`).
+  afastam-se. Tem fundo de vidro (`dock_background`; o Ruben tirou-o e pediu-o de volta). A conta é feita pelo compositor (`Bar::spread`).
 - **Control Center** (ícone na barra de menus): Wi-Fi/rede, Bluetooth, volume,
   brilho por DDC/CI, música, captura, bloquear.
 - **AirPods**: ao ligarem-se, janela com a bateria, lida do anúncio Bluetooth.

@@ -53,7 +53,7 @@ impl Default for Config {
         Config {
             taskbar: "esconder".into(),
             dock_height: 52.0,
-            dock_background: false,
+            dock_background: true,
             bottom_margin: 8.0,
             hover_zoom: 1.5,
             theme: "escuro".into(),

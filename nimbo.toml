@@ -3,7 +3,7 @@
 taskbar = "esconder"    # "esconder": a Nimbo ocupa o lugar da taskbar do Windows
                         # "manter": a dock flutua por cima da taskbar
 dock_height = 52.0      # altura da dock (os ícones ocupam 70%)
-dock_background = false # vidro por trás dos ícones da dock
+dock_background = true  # vidro por trás dos ícones da dock
 bottom_margin = 8.0     # distância ao fundo do ecrã
 hover_zoom = 1.5        # ampliação ao passar o rato (1.0 = desligada, máx. 2.0)
 theme = "escuro"        # "escuro", "claro" ou "auto"
