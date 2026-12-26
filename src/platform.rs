@@ -10,6 +10,13 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 /// Lança uma app ou abre um URI, atalho ou pasta.
 pub fn launch(target: &str) {
     use windows::Win32::UI::Shell::ShellExecuteW;
+    let ours = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("nimbo-files.exe")));
+    let target = match ours {
+        _ if target != model::FILES => target.to_owned(),
+        Some(p) if p.exists() => p.to_string_lossy().into_owned(),
+        // Sem o nosso, serve o do Windows.
+        _ => "explorer.exe".into(),
+    };
     unsafe {
         ShellExecuteW(None, w!("open"), &HSTRING::from(target), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
     }
@@ -274,7 +281,7 @@ pub fn taskbar_pins() -> Vec<Pin> {
 }
 
 /// Para onde aponta um atalho: executável e argumentos.
-fn shortcut(path: &str) -> Option<(String, String)> {
+pub fn shortcut(path: &str) -> Option<(String, String)> {
     use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ};
     use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
     unsafe {
@@ -547,7 +554,7 @@ fn app_path(name: &str) -> Option<String> {
     })
 }
 
-fn wide_str(buf: &[u16]) -> Option<String> {
+pub fn wide_str(buf: &[u16]) -> Option<String> {
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     (end > 0).then(|| String::from_utf16_lossy(&buf[..end]))
 }
@@ -557,16 +564,23 @@ fn shell_image(
     path: &str,
     flags: windows::Win32::UI::Shell::SIIGBF,
 ) -> Option<crate::icons::IconImage> {
+    shell_image_at(path, flags, 256)
+}
+/// O mesmo, com o tamanho pretendido em píxeis.
+pub fn shell_image_at(
+    path: &str,
+    flags: windows::Win32::UI::Shell::SIIGBF,
+    side: i32,
+) -> Option<crate::icons::IconImage> {
 
     use windows::Win32::Foundation::SIZE;
     use windows::Win32::Graphics::Gdi::DeleteObject;
     use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName};
 
-    const LADO: i32 = 256;
     unsafe {
         let item: IShellItemImageFactory =
             SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
-        let bmp = item.GetImage(SIZE { cx: LADO, cy: LADO }, flags).ok()?;
+        let bmp = item.GetImage(SIZE { cx: side, cy: side }, flags).ok()?;
         let img = bitmap_pixels(bmp);
         let _ = DeleteObject(bmp.into());
         img

@@ -36,11 +36,17 @@ pub fn file_name(path: &str) -> String {
     path.rsplit(['\\', '/']).next().unwrap_or(path).to_lowercase()
 }
 
+/// O Explorador da Nimbo, na config e na dock.
+pub const FILES: &str = "nimbo:ficheiros";
+
 /// Executáveis que respondem por um destino.
 pub fn exes_of(target: &str, args: &str) -> Vec<String> {
     let t = target.to_lowercase();
     if t.starts_with("ms-settings:") {
         return vec!["systemsettings.exe".into()];
+    }
+    if t == FILES {
+        return vec!["nimbo-files.exe".into()];
     }
     let mut name = file_name(&t);
     if name.is_empty() || t.starts_with("shell:") {
@@ -185,6 +191,7 @@ mod tests {
     fn lancadores_apontam_para_a_app() {
         assert_eq!(exes_of(r"C:\D\Update.exe", "--processStart Discord.exe"), ["discord.exe"]);
         assert_eq!(exes_of("notepad", ""), ["notepad.exe"]);
+        assert_eq!(exes_of(FILES, ""), ["nimbo-files.exe"]);
     }
 
     #[test]

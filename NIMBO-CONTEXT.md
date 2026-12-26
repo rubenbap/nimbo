@@ -35,12 +35,15 @@ reescrita sobre o compositor do Windows (Windows.UI.Composition).
 - **Control Center** (ícone na barra de menus): Wi-Fi/rede, Bluetooth, volume,
   brilho por DDC/CI, música, captura, bloquear.
 - **AirPods**: ao ligarem-se, janela com a bateria, lida do anúncio Bluetooth.
+- **Explorador** (`nimbo-files.exe`, pedido do Ruben): app à parte ao estilo do
+  Finder. Barra lateral, abas, caminho clicável, procura nas subpastas, ícones e
+  lista. O menu do botão direito, copiar, apagar e arrastar são os do Windows.
 - Apps fixas + fixadas na taskbar + abertas, com ícones reais e indicador.
 - Clique: abre, traz para a frente ou minimiza. Meio: nova janela. Direito: menu.
 
 ### Por fazer
-1. **Explorador com visual próprio** (pedido; app à parte, com as opções normais
-   do Windows no menu de contexto).
+1. Explorador: vista em colunas, pré-visualização com a barra de espaço, editar
+   os favoritos, repor as abas ao abrir.
 2. Ícones da área de notificação; vários ecrãs (só há barra no principal).
 3. Pré-visualização de janelas (`compose/thumbs.rs` já o permite).
 4. Arranque automático; ícone no .exe; logótipos dos sites do Firefox.
@@ -60,6 +63,8 @@ src/model.rs     -> que janelas pertencem a que app (com testes)
 src/icons.rs     -> tratamento das imagens (com testes)
 src/config.rs    -> nimbo.toml
 src/bin/guard.rs -> guarda
+src/files/       -> o Explorador: app.rs (janela), shell.rs (Windows), list.rs
+                    e field.rs (lógica, com testes)
 ```
 
 ## 4. Compilar e correr

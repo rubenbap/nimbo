@@ -13,6 +13,7 @@ taskbar (ou flutua por cima dela), sem injeção, sem hooks e sem administrador.
 - Apps fixas e abertas, com os ícones reais e ampliação ao passar o rato.
 - Barra de menus como a do Mac: app da frente, música, processador, memória, horas.
 - Control Center e bateria dos AirPods.
+- Explorador de ficheiros próprio, com abas e o menu normal do Windows.
 - Vidro desfocado ao vivo, com a cor do teu papel de parede.
 - Sai da frente em ecrã inteiro.
 

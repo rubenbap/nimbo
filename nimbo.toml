@@ -16,6 +16,12 @@ show_airpods = true     # janela com a bateria ao ligar os AirPods
 # Apps fixas. As que estiverem abertas aparecem sempre, mesmo sem estar aqui.
 # target: .exe, pasta, atalho ou URI. Opcional: icon = 'C:\Icones\outro.png'
 
+# "nimbo:ficheiros" é o explorador da Nimbo; "explorer.exe" é o do Windows.
+
+[[apps]]
+name = "Ficheiros"
+target = "nimbo:ficheiros"
+
 [[apps]]
 name = "Explorador"
 target = "explorer.exe"

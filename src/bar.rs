@@ -323,6 +323,8 @@ impl Bar {
         let mono = logo.chunks_exact(4).flat_map(|p| [ink.b, ink.g, ink.r, 1.0].map(|c| (c * p[3] as f32).round() as u8)).collect();
         bar.pictures.insert(MONO.into(), Bitmap::new(96, 96, mono));
         bar.pictures.insert(START.into(), Bitmap::new(96, 96, logo));
+        let files = include_bytes!("../assets/ficheiros-96.bgra").to_vec();
+        bar.pictures.insert(crate::model::FILES.into(), Bitmap::new(96, 96, files));
         Ok(bar)
     }
 
@@ -434,12 +436,12 @@ impl Bar {
         }
     }
 
-    /// Como no macOS: a app que está à frente. No ambiente de trabalho, o Explorador.
+    /// Como no macOS: a app que está à frente. No ambiente de trabalho, os Ficheiros.
     fn front(&self) -> Option<&Item> {
         self.items.iter().find(|i| i.wins.contains(&self.active))
     }
     fn front_name(&self) -> String {
-        self.front().map_or("Explorador".into(), |i| i.name.chars().take(32).collect())
+        self.front().map_or("Ficheiros".into(), |i| i.name.chars().take(32).collect())
     }
 
     fn top_parts(&self) -> Vec<Part> {
@@ -646,7 +648,7 @@ impl Bar {
             Menu::Front => match self.front() {
                 Some(i) => of_app(i),
                 None => vec![
-                    key('\u{E710}', "Nova janela do Explorador", "Win+E", open("explorer.exe")),
+                    item('\u{E710}', "Nova janela de Ficheiros", open(crate::model::FILES)),
                     item('\u{E771}', "Mudar o fundo…", open("ms-settings:personalization-background")),
                 ],
             },
