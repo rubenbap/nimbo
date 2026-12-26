@@ -155,44 +155,83 @@ pub fn foreground() -> isize {
     unsafe { GetForegroundWindow().0 as isize }
 }
 
-/// Onde estão os botões da janela da frente, no ecrã: (x, y, largura, altura).
-/// `None` se não os tiver, se for das nossas, ou se não nos deixar mexer-lhe.
-pub fn caption_buttons(h: isize, k: f32) -> Option<(i32, i32, i32, i32)> {
-    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_EXTENDED_FRAME_BOUNDS};
+/// Moldura visível de uma janela que possa ter botões: (x, y, direita, fundo).
+/// `None` se estiver minimizada, for das nossas ou sair do ecrã principal.
+pub fn frame_of(h: isize) -> Option<(i32, i32, i32, i32)> {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
     let w = HWND(h as _);
     unsafe {
         if !on_bar(w) || IsIconic(w).as_bool() || class_of(w).starts_with("Nimbo") {
             return None;
         }
-        let style = GetWindowLongPtrW(w, GWL_STYLE) as u32;
-        if style & (WS_MINIMIZEBOX.0 | WS_THICKFRAME.0) == 0 {
-            return None;
-        }
-        // Uma app de administrador recusa mensagens nossas: ficam os botões dela.
-        PostMessageW(Some(w), WM_NULL, WPARAM(0), LPARAM(0)).ok()?;
-        let (mut all, mut seen, mut b) = (RECT::default(), RECT::default(), RECT::default());
-        let size = std::mem::size_of::<RECT>() as u32;
-        GetWindowRect(w, &mut all).ok()?;
-        DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, (&mut seen as *mut RECT).cast(), size).ok()?;
-        let _ = DwmGetWindowAttribute(w, DWMWA_CAPTION_BUTTON_BOUNDS, (&mut b as *mut RECT).cast(), size);
-        // Muitas apps desenham os seus: a medida normal do Windows serve quase sempre.
-        let wide = if b.right > b.left { b.right - b.left } else { (138.0 * k) as i32 }.max((138.0 * k) as i32);
-        let tall = ((b.bottom - b.top).max((32.0 * k) as i32)).min((40.0 * k) as i32);
-        let right = seen.right.min(GetSystemMetrics(SM_CXSCREEN));
-        let ok = seen.left >= -16 && seen.top >= 0 && right - wide > seen.left && seen.right <= GetSystemMetrics(SM_CXSCREEN) + 16;
-        // Um píxel para dentro, para não tapar a moldura.
-        ok.then_some((right - wide - 1, seen.top + 1, wide, tall))
+        let mut r = RECT::default();
+        DwmGetWindowAttribute(w, DWMWA_EXTENDED_FRAME_BOUNDS, (&mut r as *mut RECT).cast(), std::mem::size_of::<RECT>() as u32).ok()?;
+        let inside = r.right > 0 && r.right <= GetSystemMetrics(SM_CXSCREEN) + 1 && r.top >= 0 && r.top < GetSystemMetrics(SM_CYSCREEN);
+        inside.then_some((r.left, r.top, r.right, r.bottom))
     }
 }
-/// A cor de um ponto do ecrã (0xRRGGBB): serve para imitar a barra de título.
-pub fn color_at(x: i32, y: i32) -> Option<u32> {
-    use windows::Win32::Graphics::Gdi::{GetDC, GetPixel, ReleaseDC, CLR_INVALID};
-    unsafe {
-        let dc = GetDC(None);
-        let c = GetPixel(dc, x, y).0;
-        ReleaseDC(None, dc);
-        (c != CLR_INVALID).then(|| (c & 0xff) << 16 | (c & 0xff00) | c >> 16 & 0xff)
+
+/// Onde a janela tem os botões do Windows: (x, y, largura, altura) no ecrã.
+///
+/// Faz-lhe a pergunta que o próprio Windows faz sempre que o rato se mexe: "o
+/// que está neste ponto?". Quem desenha botões à sua maneira (Discord) não
+/// responde "fechar" nem "minimizar", e assim sabe-se que não se deve tapar nada.
+/// Uma app de administrador também não responde.
+pub fn caption_buttons(h: isize, (left, top, right, _): (i32, i32, i32, i32), k: f32) -> Option<(i32, i32, i32, i32)> {
+    let ask = |x: i32, y: i32| -> u32 {
+        let at = LPARAM(((y as u16 as u32) << 16 | x as u16 as u32) as isize);
+        let mut out = 0usize;
+        let ok = unsafe { SendMessageTimeoutW(HWND(h as _), WM_NCHITTEST, WPARAM(0), at, SMTO_ABORTIFHUNG | SMTO_BLOCK, 40, Some(&mut out)) };
+        if ok.0 == 0 { 0 } else { out as u32 }
+    };
+    let px = |v: f32| (v * k).round() as i32;
+    let y = top + px(14.0);
+    // O fechar tem de estar encostado ao canto.
+    if ask(right - px(20.0), y) != HTCLOSE {
+        return None;
     }
+    let (mut x, mut min, mut max) = (right - px(20.0), false, false);
+    while x - 2 > left && right - x < px(220.0) {
+        match ask(x - 2, y) {
+            HTCLOSE => {}
+            HTMAXBUTTON => max = true,
+            HTMINBUTTON => min = true,
+            _ => break,
+        }
+        x -= 2;
+    }
+    // Caixas de diálogo só com "fechar", ou medidas estranhas: fica como está.
+    if !min || !max || right - x < px(70.0) {
+        return None;
+    }
+    let mut bottom = y;
+    while bottom - top < px(56.0) && ask(right - px(20.0), bottom + 2) == HTCLOSE {
+        bottom += 2;
+    }
+    // Um píxel para dentro, para não tapar a moldura.
+    Some((x - 1, top + 1, right - x, bottom - top + 1))
+}
+
+/// A cor da barra de título ao longo de uma coluna do ecrã (0xRRGGBB). `None`
+/// se não for quase toda igual: um remendo liso ia notar-se.
+pub fn plain_color(x: i32, y: i32, tall: i32) -> Option<u32> {
+    use windows::Win32::Graphics::Gdi::{
+        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject, SRCCOPY,
+    };
+    let column = unsafe {
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        let bmp = CreateCompatibleBitmap(screen, 1, tall);
+        let old = SelectObject(dc, bmp.into());
+        let done = BitBlt(dc, 0, 0, 1, tall, Some(screen), x, y, SRCCOPY);
+        SelectObject(dc, old);
+        let px = done.is_ok().then(|| raw_pixels(bmp)).flatten();
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, screen);
+        px?.2
+    };
+    model::plain(&column)
 }
 
 /// Um jogo ou vídeo em ecrã inteiro no ecrã principal: a barra sai da frente.
@@ -746,6 +785,12 @@ fn file_icon(path: &str) -> Option<crate::icons::IconImage> {
 fn bitmap_pixels(
     bmp: windows::Win32::Graphics::Gdi::HBITMAP,
 ) -> Option<crate::icons::IconImage> {
+    let (w, h, px) = raw_pixels(bmp)?;
+    crate::icons::IconImage::from_bgra(w, h, px)
+}
+
+/// Largura, altura e píxeis BGRA, de cima para baixo.
+fn raw_pixels(bmp: windows::Win32::Graphics::Gdi::HBITMAP) -> Option<(usize, usize, Vec<u8>)> {
     use std::mem::size_of;
     use windows::Win32::Graphics::Gdi::{
         CreateCompatibleDC, DeleteDC, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
@@ -795,6 +840,6 @@ fn bitmap_pixels(
     if lines != h {
         return None;
     }
-    crate::icons::IconImage::from_bgra(w as usize, h as usize, px)
+    Some((w as usize, h as usize, px))
 }
 

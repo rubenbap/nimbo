@@ -60,7 +60,7 @@ impl Default for Config {
             glass: 0.3,
             import_taskbar: true,
             replace_explorer: true,
-            mac_buttons: true,
+            mac_buttons: false,
             mac_buttons_skip: vec![],
             show_system: true,
             show_music: true,

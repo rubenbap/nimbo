@@ -84,6 +84,16 @@ fn owns(pin: &Pin, w: &Win) -> bool {
     by_id || pin.exes.contains(&file_name(&w.exe))
 }
 
+/// A cor (0xRRGGBB) de uma tira de píxeis BGRA, se pelo menos três quartos
+/// forem praticamente iguais.
+pub fn plain(px: &[u8]) -> Option<u32> {
+    let all: Vec<[i32; 3]> = px.chunks_exact(4).map(|p| [p[2] as i32, p[1] as i32, p[0] as i32]).collect();
+    let near = |a: &[i32; 3], b: &[i32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 4);
+    let count = |c: &[i32; 3]| all.iter().filter(|o| near(c, o)).count();
+    let best = all.iter().max_by_key(|c| count(c))?;
+    (count(best) * 4 >= all.len() * 3).then(|| (best[0] << 16 | best[1] << 8 | best[2]) as u32)
+}
+
 /// Junta fixas repetidas (config e taskbar do Windows).
 pub fn unique(pins: Vec<Pin>) -> Vec<Pin> {
     let mut out: Vec<Pin> = vec![];
@@ -187,6 +197,14 @@ mod tests {
     fn o_nome_da_app_ganha_ao_titulo() {
         let w = Win { name: "Claude".into(), ..win(1, r"C:\C\claude.exe", Some("Claude!App")) };
         assert_eq!(items(&[], &[w])[0].name, "Claude");
+    }
+
+    #[test]
+    fn so_aceita_uma_barra_de_cor_lisa() {
+        let strip = |v: &[(u8, usize)]| v.iter().flat_map(|(c, n)| [*c, *c, *c, 255].repeat(*n)).collect::<Vec<u8>>();
+        assert_eq!(plain(&strip(&[(0x20, 28), (0x22, 2), (0xff, 2)])), Some(0x202020));
+        assert_eq!(plain(&strip(&[(0x20, 16), (0x90, 16)])), None);
+        assert_eq!(plain(&[]), None);
     }
 
     #[test]

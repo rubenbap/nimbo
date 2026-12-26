@@ -132,8 +132,9 @@ struct App {
     explorers: HashSet<isize>,
     /// Até quando deixar abrir o do Windows, a pedido.
     spare: Option<Instant>,
-    /// Onde estavam os botões da janela da frente, e há quantas voltas estão parados.
+    /// Moldura da janela da frente, há quantas voltas está parada e os botões dela.
     caption: Option<(isize, (i32, i32, i32, i32))>,
+    buttons: Option<(i32, i32, i32, i32)>,
     still: u32,
     skip: Option<(isize, bool)>,
     away: bool,
@@ -236,6 +237,7 @@ pub fn run(guard: Option<u32>) -> Result<End> {
             explorers: HashSet::new(),
             spare: None,
             caption: None,
+            buttons: None,
             still: 0,
             skip: None,
             away: false,
@@ -546,9 +548,9 @@ impl App {
             self.skip = Some((h, self.cfg.mac_buttons_skip.iter().any(|s| s.eq_ignore_ascii_case(&exe))));
         }
         let wanted = !self.away && !self.bar.anything_open() && self.skip != Some((h, true));
-        let now = if wanted { platform::caption_buttons(h, self.k).map(|b| (h, b)) } else { None };
+        let now = if wanted { platform::frame_of(h).map(|r| (h, r)) } else { None };
         if now != self.caption {
-            (self.caption, self.still) = (now, 0);
+            (self.caption, self.still, self.buttons) = (now, 0, None);
             if self.bar.set_lights(None)? {
                 self.reshape();
             }
@@ -559,11 +561,17 @@ impl App {
         if self.still != REST && self.still % 25 != 0 {
             return Ok(());
         }
-        let Some((h, (x, y, w, t))) = now else { return Ok(()) };
-        let Some(c) = platform::color_at(x - 3, y + t / 2) else { return Ok(()) };
+        let Some((h, frame)) = now else { return Ok(()) };
+        if self.still == REST {
+            self.buttons = platform::caption_buttons(h, frame, self.k);
+        }
+        // Sem botões do Windows, ou sem uma cor lisa para os tapar, ficam os da app.
         let k = self.k;
-        let r = smooth_shapes::rect(x as f32 / k, y as f32 / k, w as f32 / k, t as f32 / k);
-        if self.bar.set_lights(Some((h, r, smooth_shapes::color::rgb(c))))? {
+        let to = self.buttons.and_then(|(x, y, w, t)| {
+            let c = platform::plain_color(x - 3, y, t)?;
+            Some((h, smooth_shapes::rect(x as f32 / k, y as f32 / k, w as f32 / k, t as f32 / k), smooth_shapes::color::rgb(c)))
+        });
+        if self.bar.set_lights(to)? {
             self.reshape();
         }
         Ok(())
