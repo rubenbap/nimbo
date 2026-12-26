@@ -4,13 +4,14 @@
 //!   %LOCALAPPDATA%\Programs\Nimbo    os programas
 //!   menu Iniciar > Nimbo             o atalho
 //!   HKCU\...\Run > Nimbo             abrir com o Windows
+//!   HKCU\...\CLSID\{52205fd8...}      o que o Win+E abre, enquanto a Nimbo corre
 #![cfg(windows)]
 #![allow(dead_code)] // cada programa só usa uma parte
 
 use std::path::{Path, PathBuf};
 use windows::core::{w, Interface, Result, HSTRING, PCWSTR};
 use windows::Win32::System::Registry::{
-    RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
+    RegDeleteKeyValueW, RegDeleteTreeW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
 };
 
 const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
@@ -24,14 +25,50 @@ fn command(guard: &Path) -> String {
     format!("\"{}\"", guard.display())
 }
 
-/// Se é esta cópia da Nimbo que abre com o Windows.
-pub fn enabled() -> bool {
+fn read(key: PCWSTR, name: PCWSTR) -> Option<String> {
     let mut buf = [0u16; 1024];
     let mut bytes = std::mem::size_of_val(&buf) as u32;
-    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, NAME, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut bytes)) };
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut bytes)) };
     let end = buf.iter().position(|c| *c == 0).unwrap_or(0);
-    let now = String::from_utf16_lossy(&buf[..end]);
-    r.is_ok() && guard_exe().is_some_and(|g| now.eq_ignore_ascii_case(&command(&g)))
+    r.is_ok().then(|| String::from_utf16_lossy(&buf[..end]))
+}
+fn put(key: PCWSTR, name: PCWSTR, value: &str) {
+    let v: Vec<u16> = value.encode_utf16().chain([0]).collect();
+    unsafe {
+        let _ = RegSetKeyValueW(HKEY_CURRENT_USER, key, name, REG_SZ.0, Some(v.as_ptr().cast()), v.len() as u32 * 2);
+    }
+}
+
+/// O que o Windows corre ao carregar em Win+E, para este utilizador.
+const WIN_E: PCWSTR = w!(r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command");
+const WIN_E_ROOT: PCWSTR = w!(r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}");
+
+/// Faz o Win+E abrir o nosso explorador, ou volta ao do Windows. Não toca
+/// nisto se outra app já o tiver mudado.
+pub fn win_e(on: bool) {
+    let now = read(WIN_E, PCWSTR::null());
+    let ours = now.as_ref().is_some_and(|c| c.to_lowercase().contains("nimbo-files.exe"));
+    if now.is_some_and(|c| !c.is_empty()) && !ours {
+        return;
+    }
+    let files = guard_exe().map(|g| g.with_file_name("nimbo-files.exe")).filter(|f| on && f.exists());
+    match files {
+        Some(f) => {
+            put(WIN_E, PCWSTR::null(), &format!("\"{}\"", f.display()));
+            // Vazio: usar o comando acima em vez do componente do Windows.
+            put(WIN_E, w!("DelegateExecute"), "");
+        }
+        None if ours => unsafe {
+            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, WIN_E_ROOT);
+        },
+        None => {}
+    }
+}
+
+/// Se é esta cópia da Nimbo que abre com o Windows.
+pub fn enabled() -> bool {
+    let now = read(RUN, NAME).unwrap_or_default();
+    guard_exe().is_some_and(|g| now.eq_ignore_ascii_case(&command(&g)))
 }
 pub fn set(on: bool) {
     if let Some(g) = guard_exe().filter(|_| on) {
@@ -43,10 +80,7 @@ pub fn set(on: bool) {
     }
 }
 fn write(guard: &Path) {
-    let v: Vec<u16> = command(guard).encode_utf16().chain([0]).collect();
-    unsafe {
-        let _ = RegSetKeyValueW(HKEY_CURRENT_USER, RUN, NAME, REG_SZ.0, Some(v.as_ptr().cast()), v.len() as u32 * 2);
-    }
+    put(RUN, NAME, &command(guard));
 }
 
 pub fn home() -> Option<PathBuf> {
@@ -124,6 +158,7 @@ fn make_shortcut(guard: &Path) -> Result<()> {
 /// um programa não se consegue apagar a si próprio enquanto corre.
 pub fn uninstall() {
     set(false);
+    win_e(false);
     if let Some(p) = shortcut_path() {
         let _ = std::fs::remove_file(p);
     }

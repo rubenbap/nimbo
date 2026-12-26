@@ -72,6 +72,7 @@ fn main() {
             .args(["--guarded", &std::process::id().to_string()])
             .status();
         taskbar::restore();
+        startup::win_e(false);
         if matches!(&estado, Ok(s) if s.success()) {
             return; // fechada de propósito
         }

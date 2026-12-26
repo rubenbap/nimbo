@@ -268,6 +268,8 @@ pub fn run(guard: Option<u32>) -> Result<End> {
         if let Some(pid) = guard {
             watch(pid, back);
         }
+        // Só com o guarda, que repõe isto se a barra morrer.
+        crate::startup::win_e(guard.is_some() && app.cfg.replace_explorer);
         let _ = RegisterShellHookWindow(input);
         SetTimer(Some(input), SECOND, 1000, None);
         if app.cfg.mac_buttons {

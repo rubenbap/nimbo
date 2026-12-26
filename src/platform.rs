@@ -317,9 +317,18 @@ pub fn take_over(h: isize) {
     /// A última pasta que se abriu, e quando.
     static LAST: Mutex<Option<(String, Instant)>> = Mutex::new(None);
     let Some(ours) = files_exe() else { return };
+    // Escondida logo que aparece, para não se ver a trocar.
+    let show = |on: bool| unsafe {
+        let _ = ShowWindow(HWND(h as _), if on { SW_SHOW } else { SW_HIDE });
+    };
+    show(false);
     for _ in 0..25 {
         match explorer_folder(h) {
-            Folder::Special => return note(&format!("{h:x}: pasta especial, fica a do Windows")),
+            Folder::Special => {
+                show(true);
+                focus(h);
+                return note(&format!("{h:x}: pasta especial, fica a do Windows"));
+            }
             Folder::At(dir, picked) => {
                 // O Windows às vezes cria duas janelas para o mesmo pedido.
                 let again = LAST.lock().is_ok_and(|mut l| {
@@ -336,21 +345,25 @@ pub fn take_over(h: isize) {
                 c.arg(if dir.is_empty() { model::THIS_PC } else { &dir }).arg(picked.unwrap_or_default()).arg(model::REPLACING);
                 // Só fecha a outra se a nossa tiver mesmo aberto.
                 if c.spawn().is_ok() {
-                    std::thread::sleep(std::time::Duration::from_millis(250));
                     close_for_good(h);
+                } else {
+                    show(true);
                 }
                 return;
             }
-            Folder::Unknown => std::thread::sleep(std::time::Duration::from_millis(60)),
+            Folder::Unknown => std::thread::sleep(std::time::Duration::from_millis(40)),
         }
     }
+    // Não respondeu a tempo: fica a do Windows.
+    show(true);
+    note(&format!("{h:x}: não disse onde estava"));
 }
 /// Enquanto ainda está a carregar, o Explorador pode ignorar o pedido.
 fn close_for_good(h: isize) {
     for _ in 0..8 {
         close(&[h]);
         std::thread::sleep(std::time::Duration::from_millis(300));
-        if !exists(h) || !unsafe { IsWindowVisible(HWND(h as _)).as_bool() } {
+        if !exists(h) {
             return note(&format!("{h:x}: fechada"));
         }
     }

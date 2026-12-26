@@ -407,6 +407,12 @@ pub fn run(start: Option<String>, pick: Option<String>) -> Result<()> {
         APP.with_borrow_mut(|a| a.as_mut().map(|a| a.start(start, pick)).unwrap_or(Ok(())))?;
         let _ = ShowWindow(h, SW_SHOWNORMAL);
         let _ = SetForegroundWindow(h);
+        if GetForegroundWindow() != h {
+            // O Windows não nos deu a frente: ao menos, por cima das outras.
+            for order in [HWND_TOPMOST, HWND_NOTOPMOST] {
+                let _ = SetWindowPos(h, Some(order), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            }
+        }
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {

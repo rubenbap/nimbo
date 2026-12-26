@@ -38,8 +38,9 @@ reescrita sobre o compositor do Windows (Windows.UI.Composition).
 - **Explorador** (`nimbo-files.exe`, pedido do Ruben): app à parte ao estilo do
   Finder, mas com os botões de janela do Windows à direita e a procura à
   esquerda (pedido). Barra lateral, abas, caminho clicável, procura nas subpastas, ícones e
-  lista. Com `replace_explorer`, quando o do Windows abre uma pasta (Win+E,
-  outras apps) a Nimbo abre o dela no mesmo sítio e fecha-o, sem hooks
+  lista. Com `replace_explorer`, o Win+E abre logo o nosso (`startup::win_e`,
+  registo do utilizador, reposto ao sair). Quando outra app abre uma pasta no do
+  Windows, a Nimbo esconde-o, abre o dela no mesmo sítio e fecha-o, sem hooks
   (`platform::take_over`; diário em `%LOCALAPPDATA%\nimbo\explorador.txt`). O menu do botão direito, copiar, apagar e arrastar são os do Windows.
 - **Botões do Mac nas janelas** (`mac_buttons`, desligados por omissão: o Ruben
   preferiu os do Windows, porque no Discord ficavam mal): desenhados por cima dos do
